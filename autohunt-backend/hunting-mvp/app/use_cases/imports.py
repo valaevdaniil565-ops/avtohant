@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -54,6 +55,16 @@ class TraceContext:
     manager_name: str
     source_kind: str
     source_sender_name: str | None = None
+    message_date: str | None = None
+    edited_at: str | None = None
+    raw_entities: list[dict[str, Any]] | None = None
+
+
+def _safe_embed(ollama: OllamaClient, text_value: str) -> list[float] | None:
+    try:
+        return ollama.embed(text_value)
+    except Exception:
+        return None
 
 
 def _synthetic_channel_id(job_id: str) -> int:
@@ -145,6 +156,59 @@ def _load_external_resume_text(
     parts = [str(item.text or "").strip() for item in result.items if str(item.text or "").strip()]
     cache[normalized_url] = "\n\n".join(parts[:8]).strip()
     return cache[normalized_url]
+
+
+_CLOSED_VACANCY_MARKERS = (
+    "закрыт",
+    "закрыта",
+    "закрыто",
+    "закрыты",
+    "вакансия закрыта",
+    "позиция закрыта",
+    "стоп",
+    "closed",
+    "on hold",
+    "неактуально",
+)
+
+
+def _detect_closed_telegram_vacancy(raw_text: str, raw_entities: list[dict[str, Any]] | None) -> tuple[bool, str | None]:
+    if not raw_text or not raw_entities:
+        return False, None
+
+    strike_segments: list[tuple[int, str]] = []
+    for entity in raw_entities:
+        if not isinstance(entity, dict):
+            continue
+        entity_type = str(entity.get("_") or entity.get("type") or "").strip().lower()
+        if "strike" not in entity_type:
+            continue
+        try:
+            offset = int(entity.get("offset") or 0)
+            length = int(entity.get("length") or 0)
+        except Exception:
+            continue
+        if length <= 0:
+            continue
+        segment = raw_text[offset : offset + length].strip()
+        if segment:
+            strike_segments.append((offset, segment))
+
+    if not strike_segments:
+        return False, None
+
+    total_struck_chars = sum(len(segment) for _, segment in strike_segments)
+    combined_struck = "\n".join(segment for _, segment in strike_segments).lower()
+    if any(marker in combined_struck for marker in _CLOSED_VACANCY_MARKERS):
+        return True, "telegram_strikethrough:closed_marker"
+
+    if any(offset <= 220 and len(segment) >= 8 for offset, segment in strike_segments):
+        return True, "telegram_strikethrough:header"
+
+    if total_struck_chars >= 30:
+        return True, "telegram_strikethrough:length"
+
+    return False, None
 
 
 def _units_from_url(url: str, client: MCPSourceFetcherClient) -> tuple[list[dict[str, Any]], list[str]]:
@@ -332,6 +396,9 @@ def _process_units(
     manager_name = trace_context.manager_name if trace_context else "web_api"
     trace_source_kind = trace_context.source_kind if trace_context else None
     trace_source_sender_name = trace_context.source_sender_name if trace_context else None
+    trace_message_date = trace_context.message_date if trace_context else None
+    trace_edited_at = trace_context.edited_at if trace_context else None
+    trace_raw_entities = trace_context.raw_entities if trace_context else None
     for unit_idx, unit in enumerate(units, start=1):
         raw_unit_text = str(unit["text"])
         normalized_unit_text = normalize_short_bench_line(raw_unit_text)
@@ -343,6 +410,8 @@ def _process_units(
             structured_fields = None
 
         local_forced = forced_type or unit_entity_hint
+        if kind == "telegram" and not local_forced and trace_source_kind in ("channel", "vacancy", "telegram_message"):
+            local_forced = "VACANCY"
         pre = preprocess_for_llm(normalized_unit_text, kind=local_forced)
         clean_text = pre.text
         decision = decide_hybrid_classification(pre_rule, forced_type=local_forced)
@@ -377,10 +446,27 @@ def _process_units(
             "job_id": job_id,
             "import_kind": kind,
         }
+        if trace_message_date:
+            common_source_meta["message_date"] = trace_message_date
+        if trace_edited_at:
+            common_source_meta["edited_at"] = trace_edited_at
+        unit_source_type = str(unit.get("source_type") or "")
+        telegram_closed = False
+        telegram_close_reason = None
+        if unit_source_type in {"telegram_message", "telegram_attachment", "telegram_line_split"}:
+            telegram_closed, telegram_close_reason = _detect_closed_telegram_vacancy(raw_unit_text, trace_raw_entities)
+        if telegram_closed:
+            common_source_meta["closed_by_telegram_formatting"] = True
+            common_source_meta["closure_signal"] = telegram_close_reason or "telegram_strikethrough"
+        if trace_context:
+            common_source_meta["raw_message_id"] = base_message_id
+            common_source_meta["raw_channel_id"] = synthetic_channel
 
         if mtype in ("VACANCY", "VACANCY_LIST"):
             if structured_fields and unit_entity_hint == "VACANCY":
                 items = [extraction_use_cases.build_structured_vacancy_item(structured_fields, raw_unit_text)]
+            elif kind == "telegram" and os.getenv("TELEGRAM_FAST_PARSE", "true").strip().lower() in ("1", "true", "yes", "y", "on"):
+                items = [build_fallback_vacancy_item(pre)]
             else:
                 data = extraction_use_cases.safe_json_loads(
                     ollama.generate(VACANCY_EXTRACTION_PROMPT_V2, clean_text, temperature=0.0, max_tokens=1600)
@@ -389,10 +475,13 @@ def _process_units(
             if not items:
                 items = [build_fallback_vacancy_item(pre)]
             for idx, item in enumerate(items, start=1):
+                if telegram_closed:
+                    item["is_closed"] = True
+                    item["close_reason"] = item.get("close_reason") or telegram_close_reason or "telegram_strikethrough"
                 is_closed = bool(item.get("is_closed"))
                 status = "closed" if is_closed else "active"
                 search_text = build_search_text(item)
-                embedding = ollama.embed(search_text)
+                embedding = _safe_embed(ollama, search_text)
                 vacancy_id = repo.upsert_vacancy(item, raw_unit_text, embedding, status)
                 company = str(item.get("company") or "").strip()
                 if company:
@@ -454,7 +543,7 @@ def _process_units(
                     item["is_internal"] = False
                 status = "active" if is_available else "hired"
                 search_text = build_search_text(item)
-                embedding = ollama.embed(search_text)
+                embedding = _safe_embed(ollama, search_text)
                 specialist_id = repo.upsert_specialist(item, enriched_raw_unit_text, embedding, status)
                 source_trace_use_cases.insert_source(
                     engine,
@@ -599,6 +688,9 @@ def process_telegram_import(
         manager_name=(str(payload.get("chat_title") or payload.get("sender_name") or "telegram").strip() or "telegram"),
         source_kind=(str(payload.get("source_kind") or "telegram_message").strip() or "telegram_message"),
         source_sender_name=(str(payload.get("source_sender_name") or "").strip() or None),
+        message_date=(str(payload.get("message_date") or "").strip() or None),
+        edited_at=(str(payload.get("edited_at") or "").strip() or None),
+        raw_entities=(payload.get("raw_entities") if isinstance(payload.get("raw_entities"), list) else None),
     )
     summary = _process_units(
         job_id,

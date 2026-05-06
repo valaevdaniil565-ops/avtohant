@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import csv
 import json
+from pathlib import Path
+import re
 import uuid
 
 from fastapi import APIRouter, HTTPException
+import requests
 from sqlalchemy import text
+from telethon import TelegramClient
 
+from app.config import get_settings as get_legacy_settings
 from app.db.repo import build_search_text
+from app.collectors.tg_collector.collector import _botapi_channel_id_from_telethon_entity_id
+from app.collectors.tg_collector.settings import Settings as CollectorSettings
 from app.services.app_settings import (
     OWN_BENCH_SOURCE_URL_KEY,
     PARTNER_BENCH_SOURCE_URLS_KEY,
@@ -22,11 +31,13 @@ from app.use_cases import imports as import_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases.dev_seed import seed_demo_data
 from app.use_cases.jobs import enqueue_own_bench_sync, enqueue_partner_companies_sync, get_job_counts
-from app.use_cases.entities import list_vacancies
+from app.use_cases.entities import list_specialists, list_vacancies
 from app.use_cases.own_bench import get_sync_status
 from app.use_cases.source_trace import list_recent_imports, list_recent_sources
 from backend.app.api.schemas import (
     AdminOverviewResponse,
+    ExportSaveRequest,
+    ExportSaveResponse,
     ImportEntityRef,
     ImportJobAcceptedResponse,
     MatchingRebuildResponse,
@@ -41,6 +52,120 @@ from backend.app.api.deps import get_ollama_client, get_repo, get_source_fetcher
 from backend.app.db.session import get_engine, ping_db
 
 router = APIRouter()
+_EXPORTS_DIR = Path("C:/elm/autohant/exports")
+
+_TG_USERNAME_RE = re.compile(r"(?:https?://)?t\.me/(?P<username>[A-Za-z0-9_]{5,})/?", re.IGNORECASE)
+
+
+def _normalize_telegram_ref(value: str | None) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    match = _TG_USERNAME_RE.search(raw)
+    if match:
+        return str(match.group("username") or "").strip().lstrip("@")
+    return raw.lstrip("@").strip()
+
+
+def _safe_export_filename(value: str) -> str:
+    raw = str(value or "").strip() or "export.csv"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", raw)
+    if not safe.lower().endswith(".csv"):
+        safe = f"{safe}.csv"
+    return safe
+
+
+async def _resolve_telegram_channel_payload(payload: TelegramChannelUpsertRequest) -> dict[str, object]:
+    telegram_id = payload.telegram_id
+    username = _normalize_telegram_ref(payload.username or payload.channel_ref)
+    resolved_title = str(payload.title or "").strip()
+
+    if telegram_id is not None and resolved_title:
+        return {
+            "telegram_id": telegram_id,
+            "title": resolved_title,
+            "username": username or None,
+            "source_kind": payload.source_kind,
+            "is_active": payload.is_active,
+        }
+
+    if telegram_id is None and not username:
+        raise HTTPException(status_code=400, detail="telegram_id_or_username_required")
+
+    settings = CollectorSettings.load()
+    client = TelegramClient(settings.tg_session_name, settings.tg_api_id, settings.tg_api_hash)
+    await client.connect()
+    try:
+        entity = await client.get_entity(username or telegram_id)
+    except Exception:
+        entity = None
+    finally:
+        await client.disconnect()
+
+    if entity is None and username:
+        bot_token = str(get_legacy_settings().BOT_TOKEN or "").strip()
+        if bot_token:
+            try:
+                response = requests.get(
+                    f"https://api.telegram.org/bot{bot_token}/getChat",
+                    params={"chat_id": f"@{username}"},
+                    timeout=20,
+                )
+                payload_json = response.json() if response.content else {}
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"telegram_channel_resolve_failed: {exc}") from exc
+            result = payload_json.get("result") if isinstance(payload_json, dict) else None
+            if isinstance(result, dict) and result.get("id"):
+                resolved_telegram_id = int(result["id"])
+                resolved_title = resolved_title or str(
+                    result.get("title") or result.get("username") or username or resolved_telegram_id
+                ).strip()
+                resolved_username = str(result.get("username") or username or "").strip() or None
+                return {
+                    "telegram_id": resolved_telegram_id,
+                    "title": resolved_title,
+                    "username": resolved_username,
+                    "source_kind": payload.source_kind,
+                    "is_active": payload.is_active,
+                }
+        raise HTTPException(status_code=400, detail="telegram_channel_resolve_failed")
+
+    resolved_entity_id = int(getattr(entity, "id", 0) or 0)
+    if not resolved_entity_id:
+        raise HTTPException(status_code=400, detail="telegram_channel_resolve_empty_id")
+    resolved_telegram_id = (
+        _botapi_channel_id_from_telethon_entity_id(resolved_entity_id)
+        if bool(getattr(entity, "broadcast", False)) or bool(getattr(entity, "megagroup", False))
+        else resolved_entity_id
+    )
+    resolved_username = str(getattr(entity, "username", None) or username or "").strip() or None
+    if not resolved_title:
+        resolved_title = str(
+            getattr(entity, "title", None)
+            or getattr(entity, "first_name", None)
+            or resolved_username
+            or resolved_telegram_id
+        ).strip()
+    return {
+        "telegram_id": resolved_telegram_id,
+        "title": resolved_title,
+        "username": resolved_username,
+        "source_kind": payload.source_kind,
+        "is_active": payload.is_active,
+    }
+
+
+def _norm_role_tokens(value: object) -> set[str]:
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return set()
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in raw)
+    return {token for token in cleaned.split() if len(token) >= 3}
+
+
+def _fallback_rank_specialists(vacancy: dict[str, object], specialists: list[dict[str, object]]) -> list[dict[str, object]]:
+    ranked_hits, _ = matching_use_cases.rank_specialist_hits(vacancy, [dict(item) for item in specialists])
+    return ranked_hits[:20]
 
 
 def _parse_embedding_text(value: object) -> list[float]:
@@ -182,6 +307,7 @@ def list_telegram_channels() -> TelegramChannelListResponse:
 @router.post("/telegram/channels", response_model=TelegramChannelItem)
 def upsert_telegram_channel(payload: TelegramChannelUpsertRequest) -> TelegramChannelItem:
     engine = get_engine()
+    resolved_payload = asyncio.run(_resolve_telegram_channel_payload(payload))
     query = text(
         """
         INSERT INTO channels(telegram_id, title, username, source_kind, is_active, last_message_id)
@@ -197,13 +323,13 @@ def upsert_telegram_channel(payload: TelegramChannelUpsertRequest) -> TelegramCh
         """
     )
     with engine.begin() as connection:
-        row = connection.execute(query, payload.model_dump()).mappings().one()
+        row = connection.execute(query, resolved_payload).mappings().one()
     write_audit_event(
         engine,
         event_type="telegram.channel.upsert",
         entity_type="telegram_channel",
-        entity_id=str(payload.telegram_id),
-        payload=payload.model_dump(),
+        entity_id=str(resolved_payload["telegram_id"]),
+        payload=resolved_payload,
     )
     return TelegramChannelItem(**dict(row))
 
@@ -222,6 +348,8 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
           raw.chat_title,
           raw.sender_id,
           raw.sender_name,
+          raw.message_date,
+          raw.edited_at,
           raw.message_url,
           raw.raw_text,
           raw.attachment_path,
@@ -234,9 +362,15 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
           AND NOT EXISTS (
             SELECT 1
             FROM sources s
-            WHERE s.channel_id = raw.channel_id
-              AND s.message_id = raw.message_id
-              AND s.entity_type = 'vacancy'
+            WHERE s.entity_type = 'vacancy'
+              AND (
+                (raw.message_url IS NOT NULL AND s.message_url = raw.message_url)
+                OR (
+                  raw.message_url IS NULL
+                  AND s.channel_id = raw.channel_id
+                  AND (s.source_meta ->> 'raw_message_id') = CAST(raw.message_id AS text)
+                )
+              )
           )
         ORDER BY raw.message_date DESC NULLS LAST, raw.created_at DESC
         LIMIT :limit
@@ -264,6 +398,8 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
                 "chat_title": row["chat_title"],
                 "sender_id": row["sender_id"],
                 "sender_name": row["sender_name"],
+                "message_date": row["message_date"],
+                "edited_at": row["edited_at"],
                 "message_url": row["message_url"],
                 "raw_text": row["raw_text"],
                 "attachment_path": row["attachment_path"],
@@ -303,15 +439,13 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
 @router.post("/matching/rebuild", response_model=MatchingRebuildResponse)
 def rebuild_matching(limit: int = 200) -> MatchingRebuildResponse:
     engine = get_engine()
-    ollama = get_ollama_client()
+    specialists = list_specialists(engine, limit=5000, offset=0, bench_scope="all")
     processed_vacancies = 0
     updated_matches = 0
     for vacancy in list_vacancies(engine, limit=max(1, min(limit, 1000)), offset=0):
         query_emb = vacancy.get("embedding_text")
-        if not query_emb and ollama is None:
-            continue
         search_text = build_search_text(vacancy)
-        query_embedding = _parse_embedding_text(query_emb) if query_emb else ollama.embed(search_text)
+        query_embedding = _parse_embedding_text(query_emb) if query_emb else None
         hits = matching_use_cases.search_specialists(
             engine,
             query_embedding,
@@ -322,6 +456,8 @@ def rebuild_matching(limit: int = 200) -> MatchingRebuildResponse:
             vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
         )
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(vacancy, hits)
+        if not ranked_hits:
+            ranked_hits = _fallback_rank_specialists(vacancy, specialists)
         matching_use_cases.upsert_matches(engine, str(vacancy["id"]), ranked_hits)
         processed_vacancies += 1
         updated_matches += len(ranked_hits)
@@ -333,3 +469,22 @@ def rebuild_matching(limit: int = 200) -> MatchingRebuildResponse:
         payload={"processed_vacancies": processed_vacancies, "updated_matches": updated_matches},
     )
     return MatchingRebuildResponse(status="ok", processed_vacancies=processed_vacancies, updated_matches=updated_matches)
+
+
+@router.post("/exports/save-csv", response_model=ExportSaveResponse)
+def save_csv_export(payload: ExportSaveRequest) -> ExportSaveResponse:
+    _EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    filename = _safe_export_filename(payload.filename)
+    file_path = _EXPORTS_DIR / filename
+    with file_path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter=";")
+        if payload.columns:
+            writer.writerow([str(value or "") for value in payload.columns])
+        for row in payload.rows:
+            writer.writerow([str(value or "") for value in row])
+    return ExportSaveResponse(
+        status="ok",
+        filename=filename,
+        path=str(file_path),
+        rows=len(payload.rows),
+    )

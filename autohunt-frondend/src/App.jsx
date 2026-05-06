@@ -43,6 +43,7 @@ const initialApiStatus = {
   message: "Frontend пытается подключиться к API и базе данных.",
   details: ""
 };
+const EMPTY_INFO_TEXT = "нет информации в посте";
 const exampleTexts = {
   vacancy: [
     "Senior Java Developer",
@@ -122,9 +123,47 @@ function extractUrls(value) {
   return Array.from(String(value ?? "").matchAll(/https?:\/\/\S+/gi)).map((match) => match[0]);
 }
 
+function isSpreadsheetUrl(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return normalized.includes("docs.google.com/spreadsheets/")
+    || normalized.includes("disk.yandex.ru/i/")
+    || normalized.includes("disk.360.yandex.ru/i/")
+    || normalized.includes("/edit?gid=");
+}
+
 function normalizeComparableValue(value) {
   const text = String(value ?? "").trim();
-  return text && text !== "—" ? text : "";
+  return text && text !== "—" && text !== EMPTY_INFO_TEXT ? text : "";
+}
+
+function firstNonEmptyString(...values) {
+  for (const value of values) {
+    const text = String(value ?? "").trim();
+    if (text && text !== "—" && text !== EMPTY_INFO_TEXT) {
+      return text;
+    }
+  }
+  return "";
+}
+
+function extractSourceDisplayField(sourceDisplay, labels) {
+  const text = String(sourceDisplay ?? "");
+  if (!text) {
+    return "";
+  }
+
+  for (const label of labels) {
+    const pattern = new RegExp(`${label}\\s*:\\s*([^;\\n]+)`, "i");
+    const match = text.match(pattern);
+    if (match?.[1]) {
+      const value = String(match[1] ?? "").trim();
+      if (value) {
+        return value;
+      }
+    }
+  }
+
+  return "";
 }
 
 function buildMatchExplanation(match) {
@@ -175,6 +214,14 @@ function buildMatchExplanation(match) {
     });
   }
 
+  const benchReference = normalizeComparableValue(match.candidate.benchReference);
+  if (benchReference) {
+    details.push({
+      label: "Строка в таблице",
+      value: benchReference
+    });
+  }
+
   details.push({
     label: "Приоритет",
     value: match.source === "own_bench"
@@ -183,6 +230,135 @@ function buildMatchExplanation(match) {
   });
 
   return details;
+}
+
+function normalizeSourceUrlForMatch(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+
+  try {
+    const url = new URL(raw);
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return raw.replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+function resolvePartnerBenchName(match, partnerBenchSources) {
+  if (match?.candidate?.isInternal || match?.candidate?.isOwnBenchSource) {
+    return "Наш бенч";
+  }
+
+  const sourceMeta = match?.candidate?.sourceMeta ?? {};
+  const candidateUrls = [
+    sourceMeta.external_url,
+    sourceMeta.source_url,
+    match?.candidate?.sourceUrl
+  ].map(normalizeSourceUrlForMatch).filter(Boolean);
+
+  const partnerName = partnerBenchSources.find((item) => {
+    const sourceUrl = normalizeSourceUrlForMatch(item?.source_url);
+    return sourceUrl && candidateUrls.some((candidateUrl) => candidateUrl === sourceUrl);
+  })?.name;
+
+  if (partnerName) {
+    return partnerName;
+  }
+
+  return match?.candidate?.benchOrigin || "Партнёрский бенч";
+}
+
+function resolvePartnerSourceName(
+  { isOwnBench = false, sourceMeta = {}, sourceUrl = "", sourceDisplay = "", fallback = "" },
+  partnerBenchSources,
+  ownBenchSourceUrl = ""
+) {
+  if (isOwnBench) {
+    return "Наш бенч";
+  }
+
+  const candidateUrls = [
+    sourceMeta?.external_url,
+    sourceMeta?.source_url,
+    sourceMeta?.external_metadata?.source_url,
+    sourceUrl
+  ].map(normalizeSourceUrlForMatch).filter(Boolean);
+
+  const normalizedOwnUrl = normalizeSourceUrlForMatch(ownBenchSourceUrl);
+  if (normalizedOwnUrl && candidateUrls.some((candidateUrl) => candidateUrl === normalizedOwnUrl)) {
+    return "Наш бенч";
+  }
+
+  const partnerName = (partnerBenchSources || []).find((item) => {
+    const partnerSourceUrl = normalizeSourceUrlForMatch(item?.source_url);
+    return partnerSourceUrl && candidateUrls.some((candidateUrl) => candidateUrl === partnerSourceUrl);
+  })?.name;
+  if (partnerName) {
+    return partnerName;
+  }
+
+  const explicit = firstNonEmptyString(
+    sourceMeta?.partner_name,
+    sourceMeta?.partner,
+    sourceMeta?.company_name,
+    sourceMeta?.company,
+    sourceMeta?.source_sender_name,
+    sourceMeta?.manager_name,
+    sourceMeta?.chat_title,
+    extractSourceDisplayField(sourceDisplay, ["Партнер", "Партнёр", "Компания", "Источник", "Менеджер"])
+  );
+
+  if (explicit && !/^web_api$/i.test(explicit)) {
+    return explicit;
+  }
+
+  return fallback || "Партнёрский бенч";
+}
+
+function resolveBenchExportPartnerName(item, partnerBenchSources, ownBenchSourceUrl) {
+  const meta = item?.meta ?? {};
+  const sourceMeta = meta?.source_meta ?? {};
+  return resolvePartnerSourceName(
+    {
+      isOwnBench: Boolean(meta?.is_internal) || /^наш бенч$/i.test(String(meta?.benchOrigin ?? meta?.bench_origin ?? "").trim()),
+      sourceMeta,
+      sourceUrl: sourceMeta?.external_url || sourceMeta?.source_url || meta?.source_url,
+      sourceDisplay: meta?.source_display,
+      fallback: meta?.benchOrigin ?? meta?.bench_origin ?? ""
+    },
+    partnerBenchSources,
+    ownBenchSourceUrl
+  );
+}
+
+function resolveVacancyExportPartnerName(item, partnerBenchSources) {
+  const meta = item?.meta ?? {};
+  const sourceMeta = meta?.source_meta ?? {};
+  return resolvePartnerSourceName(
+    {
+      sourceMeta,
+      sourceUrl: sourceMeta?.external_url || sourceMeta?.source_url || meta?.source_url,
+      sourceDisplay: meta?.source_display,
+      fallback: item?.[0] ?? ""
+    },
+    partnerBenchSources
+  );
+}
+
+function resolveInboxExportPartnerName(item, partnerBenchSources) {
+  const meta = item?.meta ?? {};
+  const sourceMeta = meta?.source_meta ?? {};
+  return resolvePartnerSourceName(
+    {
+      sourceMeta,
+      sourceUrl: sourceMeta?.external_url || sourceMeta?.source_url || meta?.source_url,
+      sourceDisplay: meta?.source_display,
+      fallback: item?.[1] ?? ""
+    },
+    partnerBenchSources
+  );
 }
 
 function isTelegramUrl(value) {
@@ -199,6 +375,44 @@ function pickActualSpecialistLink(...values) {
     .map((value) => String(value ?? "").trim())
     .find((value) => value && /^https?:\/\//i.test(value) && !isTelegramUrl(value));
   return explicit ?? "";
+}
+
+function pickResumeLink(...values) {
+  const urls = values.flatMap((value) => extractUrls(value));
+  const resumeUrl = urls.find((url) => !isTelegramUrl(url) && !isSpreadsheetUrl(url));
+  if (resumeUrl) {
+    return resumeUrl;
+  }
+
+  const explicit = values
+    .map((value) => String(value ?? "").trim())
+    .find((value) => value && /^https?:\/\//i.test(value) && !isTelegramUrl(value) && !isSpreadsheetUrl(value));
+
+  return explicit ?? "";
+}
+
+function extractResumeLinkFromText(value) {
+  const text = String(value ?? "");
+  if (!text) {
+    return "";
+  }
+  const labeledMatch = text.match(/(?:Резюме|Resume|CV)\s*:\s*(https?:\/\/\S+)/i);
+  if (labeledMatch?.[1]) {
+    return labeledMatch[1].trim();
+  }
+  return "";
+}
+
+function pickCvLink(meta) {
+  const sourceMeta = meta?.source_meta ?? {};
+  return pickResumeLink(
+    meta?.cv_url,
+    sourceMeta?.structured_fields?.resume_url,
+    sourceMeta?.row_map?.resume_url,
+    sourceMeta?.resume_url,
+    extractResumeLinkFromText(meta?.description),
+    extractResumeLinkFromText(meta?.original_text)
+  );
 }
 
 function buildDialogLinkRow(label, href, text) {
@@ -351,6 +565,124 @@ function buildRunCorpus(mode, collections) {
   }));
 }
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function normalizeExportText(value) {
+  const text = String(value ?? "").trim();
+  return text && text !== "—" ? text : EMPTY_INFO_TEXT;
+}
+
+function renderExportCell(cell) {
+  if (cell && typeof cell === "object" && !Array.isArray(cell)) {
+    const text = normalizeExportText(cell.text ?? cell.value);
+    const href = String(cell.href ?? "").trim();
+    if (href) {
+      return `<a href="${escapeHtml(href)}">${escapeHtml(text)}</a>`;
+    }
+    return escapeHtml(text);
+  }
+
+  return escapeHtml(normalizeExportText(cell));
+}
+
+function downloadWordExport({ filename, title, subtitle = "", sections }) {
+  const generatedAt = new Date().toLocaleString("ru-RU");
+  const sectionHtml = sections.map((section) => {
+    const headerHtml = section.columns.map((column) => `<th>${escapeHtml(column)}</th>`).join("");
+    const rowsHtml = section.rows.length
+      ? section.rows.map((row) => `<tr>${row.map((cell) => `<td>${renderExportCell(cell)}</td>`).join("")}</tr>`).join("")
+      : `<tr><td colspan="${section.columns.length}">${escapeHtml("Нет данных для выгрузки.")}</td></tr>`;
+
+    return `
+      <section class="section">
+        <h2>${escapeHtml(section.title)}</h2>
+        ${section.subtitle ? `<p class="section-subtitle">${escapeHtml(section.subtitle)}</p>` : ""}
+        <table>
+          <thead><tr>${headerHtml}</tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </section>
+    `;
+  }).join("");
+
+  const html = `
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>${escapeHtml(title)}</title>
+        <style>
+          body { font-family: Calibri, Arial, sans-serif; color: #1f2937; padding: 24px; }
+          h1 { font-size: 22px; margin: 0 0 8px; }
+          h2 { font-size: 16px; margin: 22px 0 8px; }
+          p { margin: 0 0 12px; }
+          .meta { color: #6b7280; font-size: 12px; margin-bottom: 18px; }
+          .section-subtitle { color: #4b5563; font-size: 13px; }
+          table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+          th, td { border: 1px solid #d1d5db; text-align: left; vertical-align: top; padding: 8px; font-size: 12px; }
+          th { background: #f3f4f6; }
+          a { color: #2563eb; text-decoration: underline; }
+        </style>
+      </head>
+      <body>
+        <h1>${escapeHtml(title)}</h1>
+        ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ""}
+        <div class="meta">Сформировано: ${escapeHtml(generatedAt)}</div>
+        ${sectionHtml}
+      </body>
+    </html>
+  `;
+
+  const blob = new Blob(["\ufeff", html], {
+    type: "application/msword;charset=utf-8"
+  });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+function normalizeCsvCell(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return normalizeExportText(value.text ?? value.value ?? value.href ?? "");
+  }
+  return normalizeExportText(value);
+}
+
+function escapeCsvCell(value) {
+  const text = normalizeCsvCell(value).replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function downloadCsvExport({ filename, columns, rows }) {
+  const csv = [
+    columns.map(escapeCsvCell).join(";"),
+    ...rows.map((row) => row.map(escapeCsvCell).join(";"))
+  ].join("\r\n");
+
+  const blob = new Blob(["\ufeff", csv], {
+    type: "text/csv;charset=utf-8"
+  });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 function buildManualRunResult(queryText, mode, collections) {
   if (!queryText.trim()) {
     return {
@@ -441,9 +773,13 @@ function App() {
   const [benchScope, setBenchScope] = React.useState("all");
   const [telegramChannels, setTelegramChannels] = React.useState([]);
   const [partnerBenchSources, setPartnerBenchSources] = React.useState([]);
+  const [benchTotals, setBenchTotals] = React.useState({ all: 0, own: 0, partner: 0 });
   const [ownBenchSourceUrl, setOwnBenchSourceUrl] = React.useState("");
   const [isOwnBenchSyncing, setIsOwnBenchSyncing] = React.useState(false);
   const [apiStatus, setApiStatus] = React.useState(initialApiStatus);
+  const [roleDictionary, setRoleDictionary] = React.useState([]);
+  const [managedVacancies, setManagedVacancies] = React.useState([]);
+  const [managedBench, setManagedBench] = React.useState([]);
 
   React.useEffect(() => {
     const onChange = () => setPath(window.location.pathname);
@@ -464,20 +800,6 @@ function App() {
     const timeoutId = window.setTimeout(() => setNotice(null), 3200);
     return () => window.clearTimeout(timeoutId);
   }, [notice]);
-
-  const loadCollection = React.useCallback(async (pageName) => {
-    const loader = collectionLoaders[pageName];
-
-    if (!loader) {
-      return [];
-    }
-
-    const params = pageName === "bench" ? { bench_scope: benchScope } : undefined;
-    const items = await loader(params);
-    setSourceCollections((prev) => ({ ...prev, [pageName]: items }));
-    setCollections((prev) => ({ ...prev, [pageName]: items }));
-    return items;
-  }, [benchScope]);
 
   const loadTelegramChannels = React.useCallback(async () => {
     try {
@@ -508,6 +830,62 @@ function App() {
       setPartnerBenchSources([]);
     }
   }, []);
+
+  const loadRoleDictionary = React.useCallback(async () => {
+    try {
+      const payload = await api.getRoleDictionary();
+      setRoleDictionary(Array.isArray(payload?.items) ? payload.items : []);
+    } catch (error) {
+      console.error("Failed to load role dictionary:", error);
+      setRoleDictionary([]);
+    }
+  }, []);
+
+  const loadManagedEntities = React.useCallback(async () => {
+    try {
+      const [vacanciesPayload, ownBenchPayload, partnerBenchPayload] = await Promise.all([
+        api.getManagedEntities({ entity_type: "vacancy", limit: 100 }),
+        api.getManagedEntities({ entity_type: "specialist", bench_scope: "own", limit: 100 }),
+        api.getManagedEntities({ entity_type: "specialist", bench_scope: "partner", limit: 100 })
+      ]);
+      setManagedVacancies(Array.isArray(vacanciesPayload?.items) ? vacanciesPayload.items : []);
+      const ownItems = Array.isArray(ownBenchPayload?.items) ? ownBenchPayload.items : [];
+      const partnerItems = Array.isArray(partnerBenchPayload?.items) ? partnerBenchPayload.items : [];
+      setManagedBench([...ownItems, ...partnerItems]);
+    } catch (error) {
+      console.error("Failed to load managed entities:", error);
+      setManagedVacancies([]);
+      setManagedBench([]);
+    }
+  }, []);
+
+  const loadBenchTotals = React.useCallback(async () => {
+    try {
+      const payload = await api.getBenchTotals();
+      setBenchTotals({
+        all: Number(payload?.all ?? 0),
+        own: Number(payload?.own ?? 0),
+        partner: Number(payload?.partner ?? 0)
+      });
+    } catch (error) {
+      console.error("Failed to load bench totals:", error);
+      setBenchTotals({ all: 0, own: 0, partner: 0 });
+    }
+  }, []);
+
+  const loadCollection = React.useCallback(async (pageName) => {
+    const loader = collectionLoaders[pageName];
+
+    if (!loader) {
+      return [];
+    }
+
+    const params = pageName === "bench" ? { bench_scope: benchScope } : undefined;
+    const items = await loader(params);
+    setSourceCollections((prev) => ({ ...prev, [pageName]: items }));
+    setCollections((prev) => ({ ...prev, [pageName]: items }));
+    return items;
+  }, [benchScope]);
 
   React.useEffect(() => {
     let isMounted = true;
@@ -566,7 +944,7 @@ function App() {
   }, []);
 
   React.useEffect(() => {
-    Object.keys(collectionLoaders).forEach((pageName) => {
+    ["inbox", "vacancies", "bench", "logs"].forEach((pageName) => {
       loadCollection(pageName).catch((error) => {
         console.error(`Failed to load ${pageName}:`, error);
       });
@@ -574,9 +952,23 @@ function App() {
     loadTelegramChannels();
     loadSettings();
     loadPartnerBenchSources();
-  }, [loadCollection, loadTelegramChannels, loadSettings, loadPartnerBenchSources]);
+    loadBenchTotals();
+    loadRoleDictionary();
+    loadManagedEntities();
+  }, [loadBenchTotals, loadCollection, loadTelegramChannels, loadSettings, loadPartnerBenchSources, loadRoleDictionary, loadManagedEntities]);
 
   const current = navItems.find((item) => item.path === path) ?? navItems[0];
+  React.useEffect(() => {
+    if (!collectionLoaders[current.id]) {
+      return;
+    }
+    if (current.id === "matches" || sourceCollections[current.id].length === 0) {
+      loadCollection(current.id).catch((error) => {
+        console.error(`Failed to load ${current.id}:`, error);
+      });
+    }
+  }, [current.id, loadCollection, sourceCollections]);
+
   const sortedMatches = React.useMemo(() => {
     const copy = [...collections.matches];
     copy.sort((a, b) => (matchesSortOrder === "desc" ? b.score - a.score : a.score - b.score));
@@ -600,8 +992,8 @@ function App() {
     setSettingsTheme(nextTheme);
   };
 
-  const ownBenchCount = collections.bench.filter((item) => Boolean(item?.meta?.is_internal)).length;
-  const partnerBenchCount = partnerBenchSources.length;
+  const ownBenchCount = benchTotals.own;
+  const partnerBenchCount = benchTotals.partner;
   const dashboardStatsView = [
     { ...dashboardStats[0], value: String(collections.inbox.length) },
     { ...dashboardStats[1], value: String(collections.vacancies.length) },
@@ -618,8 +1010,17 @@ function App() {
     logs: collections.logs.length
   };
   const hasLoadedData = Object.values(statsByPage).some((value) => value > 0);
-  const ownBenchMatchesCount = sortedMatches.filter((item) => item.source === "own_bench").length;
-  const partnerBenchMatchesCount = sortedMatches.filter((item) => item.source === "partner_bench").length;
+  const ownBenchMatchesCount = sortedMatches.filter((item) => item.source === "own_bench" || item.candidate?.isInternal || item.candidate?.isOwnBenchSource).length;
+  const partnerBenchMatchesCount = sortedMatches.filter((item) => item.source !== "own_bench" && !item.candidate?.isInternal && !item.candidate?.isOwnBenchSource).length;
+  const visibleMatches = React.useMemo(
+    () =>
+      sortedMatches.filter((item) =>
+        matchesScope === "partner"
+          ? item.source !== "own_bench" && !item.candidate?.isInternal && !item.candidate?.isOwnBenchSource
+          : item.source === "own_bench" || item.candidate?.isInternal || item.candidate?.isOwnBenchSource
+      ),
+    [sortedMatches, matchesScope]
+  );
   const digestSummary = {
     time: "16:00",
     todaysVacancies: collections.vacancies.length,
@@ -707,7 +1108,7 @@ function App() {
     } else if (sourceKind === "file") {
       await api.importFileSync({ file: payload, forcedType, benchOrigin });
     }
-    await Promise.all([loadCollection("vacancies"), loadCollection("bench"), loadCollection("matches"), loadCollection("inbox")]);
+    await Promise.all([loadCollection("vacancies"), loadCollection("bench"), loadCollection("matches"), loadCollection("inbox"), loadBenchTotals()]);
     setNotice("Импорт завершен, база обновлена.");
   };
 
@@ -731,7 +1132,7 @@ function App() {
 
   const handleMatchingRebuild = async () => {
     const result = await api.rebuildMatching({ limit: 500 });
-    await Promise.all([loadCollection("matches"), loadCollection("vacancies"), loadCollection("bench")]);
+    await Promise.all([loadCollection("matches"), loadCollection("vacancies"), loadCollection("bench"), loadBenchTotals()]);
     setNotice(`Релевантность пересчитана. Обработано вакансий: ${result.processed_vacancies ?? 0}.`);
   };
 
@@ -749,7 +1150,7 @@ function App() {
       await api.runOwnBenchSync();
       setNotice("Обновление нашего бенча запущено.");
       window.setTimeout(() => {
-        Promise.all([loadCollection("bench"), loadCollection("matches")]).catch((error) => {
+        Promise.all([loadCollection("bench"), loadCollection("matches"), loadBenchTotals()]).catch((error) => {
           console.error("Failed to refresh own bench after sync:", error);
         });
       }, 1500);
@@ -761,6 +1162,176 @@ function App() {
     }
   };
 
+  const handleRoleDictionarySave = async (items) => {
+    const payload = {
+      items: items
+        .map((item, index) => ({
+          id: String(item?.id ?? `role_${index + 1}`).trim(),
+          label: String(item?.label ?? "").trim(),
+          aliases: String(item?.aliases ?? "")
+            .split(",")
+            .map((alias) => alias.trim())
+            .filter(Boolean)
+        }))
+        .filter((item) => item.label)
+    };
+    const result = await api.updateRoleDictionary(payload);
+    setRoleDictionary(Array.isArray(result?.items) ? result.items : []);
+    await Promise.all([loadCollection("vacancies"), loadCollection("bench"), loadManagedEntities(), loadBenchTotals()]);
+    setNotice("Справочник ролей обновлён.");
+  };
+
+  const handleManagedEntitySave = async (entityType, entityId, payload) => {
+    await api.updateManagedEntity(entityType, entityId, payload);
+    await Promise.all([loadCollection("vacancies"), loadCollection("bench"), loadManagedEntities(), loadBenchTotals()]);
+    setNotice("Запись обновлена.");
+  };
+
+  const handleManagedEntityDelete = async (entityType, entityId) => {
+    await api.deleteManagedEntity(entityType, entityId);
+    await Promise.all([loadCollection("vacancies"), loadCollection("bench"), loadManagedEntities(), loadBenchTotals()]);
+    setNotice("Запись скрыта из активной выдачи.");
+  };
+
+  const handleExportInbox = React.useCallback(() => {
+    downloadWordExport({
+      filename: "autohunt_inbox.doc",
+      title: "Выгрузка входящих сообщений",
+      subtitle: `Сообщений в текущем списке: ${collections.inbox.length}`,
+      sections: [
+        {
+          title: "Входящие",
+          columns: ["Тип", "Партнёр / источник", "Специалист / автор", "Чат / источник", "Превью", "Статус", "Дата", "Ссылка на пост"],
+          rows: collections.inbox.map((item) => [
+            item[0],
+            resolveInboxExportPartnerName(item, partnerBenchSources),
+            item[2],
+            item[1],
+            item[3],
+            item[4],
+            item[5],
+            {
+              text: String(item?.meta?.message_url ?? item?.meta?.messageUrl ?? "").trim() ? "Открыть пост" : EMPTY_INFO_TEXT,
+              href: String(item?.meta?.message_url ?? item?.meta?.messageUrl ?? "").trim()
+            }
+          ])
+        }
+      ]
+    });
+    setNotice("Выгрузка входящих подготовлена.");
+  }, [collections.inbox, partnerBenchSources]);
+
+  const handleExportVacancies = React.useCallback(async () => {
+    const payload = {
+      filename: "autohunt_vacancies.csv",
+      columns: ["Партнёр / источник", "Владелец чата", "Вакансия", "Роль", "Грейд", "Ставка", "Статус", "Дата публикации", "Сообщение из Telegram"],
+      rows: collections.vacancies.map((item) => {
+        const meta = item?.meta ?? {};
+        const telegramMessageText = firstNonEmptyString(
+          meta.original_text,
+          meta.normalized_text,
+          meta.description,
+          meta.preview,
+          meta.summary,
+          meta.source_display,
+          EMPTY_INFO_TEXT
+        );
+        return [
+          resolveVacancyExportPartnerName(item, partnerBenchSources),
+          item[0],
+          item[1],
+          item[2],
+          item[3],
+          item[4],
+          item[5],
+          item[6],
+          telegramMessageText
+        ];
+      })
+    };
+    const result = await api.saveCsvExport(payload);
+    setNotice(`Выгрузка вакансий сохранена: ${result.path}`);
+  }, [collections.vacancies, partnerBenchSources]);
+
+  const handleExportBench = React.useCallback(() => {
+    const benchTitle = benchScope === "own"
+      ? "Выгрузка нашего бенча"
+      : benchScope === "partner"
+        ? "Выгрузка бенча партнёров"
+        : "Выгрузка всего бенча";
+    const benchFilename = benchScope === "own"
+      ? "autohunt_bench_own.doc"
+      : benchScope === "partner"
+        ? "autohunt_bench_partner.doc"
+        : "autohunt_bench_all.doc";
+
+    downloadWordExport({
+      filename: benchFilename,
+      title: benchTitle,
+      subtitle: `Специалистов в текущем списке: ${collections.bench.length}`,
+      sections: [
+        {
+          title: benchScope === "own" ? "Наш бенч" : benchScope === "partner" ? "Бенч партнёров" : "Все специалисты",
+          columns: ["Компания / бенч", "ФИО", "Роль", "Грейд", "Статус", "Строка в таблице", "CV"],
+          rows: collections.bench.map((item) => {
+            const meta = item?.meta ?? {};
+            const cvHref = pickCvLink(meta);
+            return [
+              resolveBenchExportPartnerName(item, partnerBenchSources, ownBenchSourceUrl),
+              item[0],
+              item[1],
+              item[2],
+              item[3],
+              item[4],
+              { text: cvHref ? "Открыть CV" : EMPTY_INFO_TEXT, href: cvHref }
+            ];
+          })
+        }
+      ]
+    });
+    setNotice("Выгрузка бенча подготовлена.");
+  }, [benchScope, collections.bench, ownBenchSourceUrl, partnerBenchSources]);
+
+  const handleExportMatches = React.useCallback(() => {
+    const sectionTitle = matchesScope === "partner" ? "Совпадения по бенчу партнёров" : "Совпадения по нашему бенчу";
+    const filename = matchesScope === "partner" ? "autohunt_matches_partner.doc" : "autohunt_matches_own.doc";
+    downloadWordExport({
+      filename,
+      title: "Выгрузка совпадений",
+      subtitle: `Совпадений в текущем списке: ${visibleMatches.length}`,
+      sections: [
+        {
+          title: sectionTitle,
+          columns: ["Компания партнёра", "Таблица", "Вакансия", "Ссылка на вакансию", "Специалист", "CV / профиль", "Совпадение", "Почему релевантно"],
+          rows: visibleMatches.map((match) => {
+            const hasCvLink = Boolean(match.candidate.sourceUrl);
+            const partnerName = resolvePartnerBenchName(match, partnerBenchSources);
+            const sourceParts = [match.candidate.benchTable ? `Таблица: ${match.candidate.benchTable}` : ""].filter(Boolean);
+            const candidateAccess = hasCvLink
+              ? { text: "Открыть CV / профиль", href: match.candidate.sourceUrl }
+              : [...sourceParts, match.candidate.benchReference || `Строка в таблице: ${EMPTY_INFO_TEXT}`].filter(Boolean).join(" · ");
+            const exportReason = buildMatchExplanation(match)
+              .filter((detail) => hasCvLink ? detail.label !== "Строка в таблице" : true)
+              .map((detail) => `${detail.label}: ${detail.value}`)
+              .join(" | ");
+
+            return [
+              partnerName,
+              match.candidate.benchTable || EMPTY_INFO_TEXT,
+              match.vacancy.company,
+              { text: match.vacancy.sourceUrl ? "Открыть вакансию" : EMPTY_INFO_TEXT, href: match.vacancy.sourceUrl },
+              match.candidate.name,
+              candidateAccess,
+              `${match.score}%`,
+              exportReason
+            ];
+          })
+        }
+      ]
+    });
+    setNotice("Выгрузка совпадений подготовлена.");
+  }, [matchesScope, partnerBenchSources, visibleMatches]);
+
   const handleRowAction = (kind, payload) => {
     if (!payload) {
       return;
@@ -768,18 +1339,12 @@ function App() {
 
     const meta = payload.meta ?? {};
     const sourceUrl = extractFirstUrl(meta.source_url) || extractFirstUrl(meta.source_display);
-    const cvUrl = pickActualSpecialistLink(
-      meta.source_meta?.structured_fields?.resume_url,
-      meta.source_meta?.row_map?.resume_url,
-      meta.source_display,
-      meta.original_text,
-      meta.source_url
-    );
+    const cvUrl = pickCvLink(meta);
     const inboxPostUrl = String(meta.message_url ?? meta.messageUrl ?? "").trim();
 
     const dialogByKind = {
       inbox: {
-        title: `Источник: ${payload[1] ?? "—"}`,
+        title: `Источник: ${payload[1] ?? EMPTY_INFO_TEXT}`,
         rows: [
           ["Тип", payload[0]],
           ["Автор", payload[2]],
@@ -790,10 +1355,10 @@ function App() {
         ]
       },
       vacancies: {
-        title: `Вакансия: ${payload[1] ?? "—"}`,
+        title: `Вакансия: ${payload[1] ?? EMPTY_INFO_TEXT}`,
         rows: [
           ["Владелец чата", payload[0]],
-          ["Специалист", payload[2]],
+          ["Роль", payload[2]],
           ["Грейд", payload[3]],
           ["Ставка", payload[4]],
           ["Статус", payload[5]],
@@ -802,16 +1367,17 @@ function App() {
         ].filter(Boolean)
       },
       bench: {
-        title: `Профиль: ${payload[0] ?? "—"}`,
+        title: `Профиль: ${payload[0] ?? EMPTY_INFO_TEXT}`,
         rows: [
           ["Специалист", payload[1]],
           ["Грейд", payload[2]],
           ["Статус", payload[3]],
+          ["Строка в таблице", payload[4] ?? meta.benchReference ?? EMPTY_INFO_TEXT],
           buildDialogLinkRow("CV", cvUrl, "Открыть CV")
         ].filter(Boolean)
       },
       logs: {
-        title: `Лог: ${payload[2] ?? "—"}`,
+        title: `Лог: ${payload[2] ?? EMPTY_INFO_TEXT}`,
         rows: [
           ["Статус", payload[0]],
           ["Модель", payload[1]],
@@ -901,9 +1467,6 @@ function App() {
             benchActivity={benchActivity}
             vacancyActivity={vacancyActivity}
             activityLabels={activityLabels}
-            onManualImport={handleManualImport}
-            onTelegramVacanciesImport={handleTelegramVacanciesImport}
-            onMatchingRebuild={handleMatchingRebuild}
           />
         )}
         {current.id === "inbox" && (
@@ -911,6 +1474,7 @@ function App() {
             items={collections.inbox}
             total={statsByPage.inbox}
             onRefresh={() => handlePageRefresh("inbox")}
+            onExport={handleExportInbox}
             onSearch={(filters) => handleSearch("inbox", filters)}
             onOpen={(item) => handleRowAction("inbox", item)}
           />
@@ -920,6 +1484,7 @@ function App() {
             items={collections.vacancies}
             total={statsByPage.vacancies}
             onRefresh={() => handlePageRefresh("vacancies")}
+            onExport={handleExportVacancies}
             onSearch={(filters) => handleSearch("vacancies", filters)}
             onOpen={(item) => handleRowAction("vacancies", item)}
           />
@@ -935,6 +1500,7 @@ function App() {
             isOwnBenchSyncing={isOwnBenchSyncing}
             onBenchScopeChange={setBenchScope}
             onRefresh={() => handlePageRefresh("bench")}
+            onExport={handleExportBench}
             onSearch={(filters) => handleSearch("bench", filters)}
             onOpen={(item) => handleRowAction("bench", item)}
           />
@@ -947,6 +1513,7 @@ function App() {
             sortOrder={matchesSortOrder}
             onSortChange={setMatchesSortOrder}
             onRefresh={() => handlePageRefresh("matches")}
+            onExport={handleExportMatches}
             onAction={handleMatchAction}
           />
         )}
@@ -980,11 +1547,20 @@ function App() {
           <SettingsPage
             settings={settings}
             theme={settingsTheme}
+            roleDictionary={roleDictionary}
+            managedVacancies={managedVacancies}
+            managedBench={managedBench}
             partnerBenchSources={partnerBenchSources}
             onThemeChange={setSettingsTheme}
             onSettingsChange={handleSettingsChange}
             onSave={handleSettingsSave}
             onReset={handleSettingsReset}
+            onRoleDictionarySave={handleRoleDictionarySave}
+            onManagedEntitySave={handleManagedEntitySave}
+            onManagedEntityDelete={handleManagedEntityDelete}
+            onManualImport={handleManualImport}
+            onTelegramVacanciesImport={handleTelegramVacanciesImport}
+            onMatchingRebuild={handleMatchingRebuild}
           />
         )}
       </main>
@@ -1044,10 +1620,7 @@ function DashboardPage({
   digestSummary,
   benchActivity,
   vacancyActivity,
-  activityLabels,
-  onManualImport,
-  onTelegramVacanciesImport,
-  onMatchingRebuild
+  activityLabels
 }) {
   return (
     <section className="page">
@@ -1096,12 +1669,10 @@ function DashboardPage({
       </Panel>
 
       <div className="dashboard-grid">
-        <Panel title="Ручная загрузка и актуализация" subtitle="Бенч или вакансия, файл или ссылка, плюс операции по Telegram и релевантности">
-          <ImportControlPanel
-            onManualImport={onManualImport}
-            onTelegramVacanciesImport={onTelegramVacanciesImport}
-            onMatchingRebuild={onMatchingRebuild}
-          />
+        <Panel title="Управление данными" subtitle="Ручную загрузку, редактирование и справочник ролей мы перенесли в настройки">
+          <div className="priority-note">
+            Для загрузки новых вакансий и бенча, редактирования карточек и настройки мэппинга ролей откройте вкладку «Настройки».
+          </div>
         </Panel>
 
         <Panel title="Приоритет мэтчинга" subtitle="Сначала наш бенч, затем партнеры">
@@ -1164,10 +1735,17 @@ function DashboardPage({
   );
 }
 
-function InboxPage({ items, total, onRefresh, onSearch, onOpen }) {
+function InboxPage({ items, total, onRefresh, onExport, onSearch, onOpen }) {
   return (
     <section className="page">
-      <PageHeading title="Входящие сообщения" subtitle={`Всего сообщений: ${total}`} actionLabel="Обновить" onAction={onRefresh} />
+      <PageHeading
+        title="Входящие сообщения"
+        subtitle={`Всего сообщений: ${total}`}
+        actionLabel="Обновить"
+        onAction={onRefresh}
+        extraActionLabel="Выгрузить"
+        onExtraAction={onExport}
+      />
       <FilterBar fields={["Поиск по чату...", "Тип", "Статус"]} buttonLabel="Искать" onSubmit={onSearch} />
       <Table
         columns={["Тип", "Чат / источник", "Превью", "Статус", "Дата", ""]}
@@ -1194,13 +1772,20 @@ function InboxPage({ items, total, onRefresh, onSearch, onOpen }) {
   );
 }
 
-function VacanciesPage({ items, total, onRefresh, onSearch, onOpen }) {
+function VacanciesPage({ items, total, onRefresh, onExport, onSearch, onOpen }) {
   return (
     <section className="page">
-      <PageHeading title="Вакансии" subtitle={`Всего вакансий: ${total}`} actionLabel="Обновить" onAction={onRefresh} />
-      <FilterBar fields={["Владелец чата", "Вакансия", "Специалист", "Грейд", "Статус"]} buttonLabel="Искать" onSubmit={onSearch} />
+      <PageHeading
+        title="Вакансии"
+        subtitle={`Всего вакансий: ${total}`}
+        actionLabel="Обновить"
+        onAction={onRefresh}
+        extraActionLabel="Выгрузить"
+        onExtraAction={onExport}
+      />
+      <FilterBar fields={["Владелец чата", "Вакансия", "Роль", "Грейд", "Статус"]} buttonLabel="Искать" onSubmit={onSearch} />
       <Table
-        columns={["Владелец чата", "Вакансия", "Специалист", "Грейд", "Ставка", "Статус", "Дата публикации", ""]}
+        columns={["Владелец чата", "Вакансия", "Роль", "Грейд", "Ставка", "Статус", "Дата публикации", ""]}
         rows={items.map((item) => [
           <div key={`owner-${item[1]}`} className="cell-subtitle">{item[0]}</div>,
           <div key={`vacancy-${item[1]}`} className="cell-title">{item[1]}</div>,
@@ -1231,12 +1816,20 @@ function BenchPage({
   isOwnBenchSyncing,
   onBenchScopeChange,
   onRefresh,
+  onExport,
   onSearch,
   onOpen
 }) {
   return (
     <section className="page">
-      <PageHeading title="Бенч (Специалисты)" subtitle={`Всего специалистов на бенче: ${total}`} actionLabel="Обновить" onAction={onRefresh} />
+      <PageHeading
+        title="Бенч (Специалисты)"
+        subtitle={`Всего специалистов на бенче: ${total}`}
+        actionLabel="Обновить"
+        onAction={onRefresh}
+        extraActionLabel="Выгрузить"
+        onExtraAction={onExport}
+      />
       <div className="panel-actions">
         <button className={`ghost-tab ${benchScope === "all" ? "is-active" : ""}`} type="button" onClick={() => onBenchScopeChange("all")}>
           Весь бенч
@@ -1271,11 +1864,11 @@ function BenchPage({
       <FilterBar fields={["ФИО", "Специалист", "Грейд", "Статус"]} buttonLabel="Искать" onSubmit={onSearch} />
       <Panel title="Логика подбора" subtitle="">
         <div className="priority-note">
-          В таблице оставлены только ключевые поля для быстрого просмотра бенча: ФИО, специализация, грейд и статус.
+          Для табличных бенчей показываем ещё и вкладку/строку, чтобы быстрее находить нужного специалиста по ссылке на CV.
         </div>
       </Panel>
       <Table
-        columns={["ФИО", "Специалист", "Грейд", "Статус", ""]}
+        columns={["ФИО", "Специалист", "Грейд", "Статус", "Строка в таблице", ""]}
         rows={items.map((item) => [
           <div key={`person-${item[0]}`} className="person-cell">
             <div className="avatar-mini">{item[0][0]}</div>
@@ -1286,6 +1879,7 @@ function BenchPage({
             {item[2]}
           </Badge>,
           <Badge key={`status-${item[0]}`} tone="green">{item[3]}</Badge>,
+          <div key={`row-${item[0]}`} className="cell-subtitle">{item[4] || EMPTY_INFO_TEXT}</div>,
           <button key={`candidate-${item[0]}`} className="table-action" type="button" onClick={() => onOpen(item)} title="Открыть профиль">
             ↗
           </button>
@@ -1296,16 +1890,23 @@ function BenchPage({
   );
 }
 
-function MatchesPage({ items, scope, onScopeChange, sortOrder, onSortChange, onRefresh, onAction }) {
-  const ownBenchMatches = items.filter((item) => item.source === "own_bench");
-  const partnerBenchMatches = items.filter((item) => item.source === "partner_bench");
+function MatchesPage({ items, scope, onScopeChange, sortOrder, onSortChange, onRefresh, onExport, onAction }) {
+  const ownBenchMatches = items.filter((item) => item.source === "own_bench" || item.candidate?.isInternal || item.candidate?.isOwnBenchSource);
+  const partnerBenchMatches = items.filter((item) => item.source !== "own_bench" && !item.candidate?.isInternal && !item.candidate?.isOwnBenchSource);
   const visibleItems = [...(scope === "partner" ? partnerBenchMatches : ownBenchMatches)].sort((left, right) =>
     sortOrder === "desc" ? right.score - left.score : left.score - right.score
   );
 
   return (
     <section className="page">
-      <PageHeading title="Совпадения" subtitle={`Всего совпадений: ${items.length}`} actionLabel="Обновить" onAction={onRefresh} />
+      <PageHeading
+        title="Совпадения"
+        subtitle={`Всего совпадений: ${items.length}`}
+        actionLabel="Обновить"
+        onAction={onRefresh}
+        extraActionLabel="Выгрузить"
+        onExtraAction={onExport}
+      />
       <div className="stat-grid stat-grid--three">
         <article className="stat-card">
           <div className="stat-card__value">{items.length}</div>
@@ -1627,95 +2228,291 @@ function LogsPage({ items, total, onRefresh, onSearch, onOpen }) {
   );
 }
 
-function SettingsPage({ settings, theme, partnerBenchSources, onThemeChange, onSettingsChange, onSave, onReset }) {
+function SettingsPage({
+  settings,
+  theme,
+  roleDictionary,
+  managedVacancies,
+  managedBench,
+  partnerBenchSources,
+  onThemeChange,
+  onSettingsChange,
+  onSave,
+  onReset,
+  onRoleDictionarySave,
+  onManagedEntitySave,
+  onManagedEntityDelete,
+  onManualImport,
+  onTelegramVacanciesImport,
+  onMatchingRebuild
+}) {
+  const [settingsTab, setSettingsTab] = React.useState("roles");
   return (
     <section className="page">
-      <PageHeading title="Настройки" subtitle="Настройка внешнего вида интерфейса и алгоритма" />
+      <PageHeading title="Настройки" subtitle="Настройка интерфейса, справочника ролей и управление данными" />
+      <div className="panel-actions">
+        <button className={`ghost-tab ${settingsTab === "roles" ? "is-active" : ""}`} type="button" onClick={() => setSettingsTab("roles")}>
+          Справочник ролей
+        </button>
+        <button className={`ghost-tab ${settingsTab === "entities" ? "is-active" : ""}`} type="button" onClick={() => setSettingsTab("entities")}>
+          Вакансии и бенч
+        </button>
+        <button className={`ghost-tab ${settingsTab === "system" ? "is-active" : ""}`} type="button" onClick={() => setSettingsTab("system")}>
+          Системные
+        </button>
+      </div>
       <div className="settings-stack">
-        <Panel title="Оформление" subtitle="Настройка внешнего вида интерфейса">
-          <div className="theme-switch">
-            <button className={`theme-switch__item ${theme === "dark" ? "is-selected" : ""}`} type="button" onClick={() => onThemeChange("dark")}>
-              <span>☾</span>
-              <strong>Темная тема</strong>
-            </button>
-            <button className={`theme-switch__item ${theme === "light" ? "is-selected" : ""}`} type="button" onClick={() => onThemeChange("light")}>
-              <span>☀</span>
-              <strong>Светлая тема</strong>
-            </button>
-          </div>
-          <p className="hint">Выбранная тема сохраняется после нажатия на кнопку сохранения.</p>
-        </Panel>
+        {settingsTab === "roles" ? (
+          <RoleDictionaryPanel items={roleDictionary} onSave={onRoleDictionarySave} />
+        ) : null}
 
-        <Panel title="Время жизни записей (TTL)" subtitle="Настройка срока актуальности вакансий и бенча">
-          <div className="form-grid">
-            <Field
-              label="TTL по умолчанию (дней)"
-              value={settings.ttlDefault}
-              hint="Стандартный срок актуальности записи"
-              onChange={(value) => onSettingsChange("ttlDefault", value)}
+        {settingsTab === "entities" ? (
+          <>
+            <Panel title="Ручная загрузка и актуализация" subtitle="Добавление вакансий и специалистов теперь живёт в настройках">
+              <ImportControlPanel
+                onManualImport={onManualImport}
+                onTelegramVacanciesImport={onTelegramVacanciesImport}
+                onMatchingRebuild={onMatchingRebuild}
+              />
+            </Panel>
+            <ManagedEntitiesPanel
+              title="Управление вакансиями"
+              entityType="vacancy"
+              items={managedVacancies}
+              onSave={onManagedEntitySave}
+              onDelete={onManagedEntityDelete}
             />
-            <Field
-              label="TTL для long-term (дней)"
-              value={settings.ttlLongTerm}
-              hint="Увеличенный срок для долгосрочных проектов"
-              onChange={(value) => onSettingsChange("ttlLongTerm", value)}
+            <ManagedEntitiesPanel
+              title="Управление бенчем"
+              entityType="specialist"
+              items={managedBench}
+              onSave={onManagedEntitySave}
+              onDelete={onManagedEntityDelete}
             />
-          </div>
-        </Panel>
+          </>
+        ) : null}
 
-        <Panel title="Параметры рекрутинга" subtitle="Настройка алгоритма подбора совпадений">
-          <div className="form-grid form-grid--single">
-            <Field
-              label="Минимальный порог релевантности (%)"
-              value={settings.matchThreshold}
-              hint="Совпадения ниже этого порога не показываются"
-              onChange={(value) => onSettingsChange("matchThreshold", value)}
-            />
-          </div>
-          <div className="editor-footer">
-            <button className="btn btn--ghost" type="button" onClick={onReset}>
-              Сбросить
-            </button>
-            <button className="btn btn--primary" type="button" onClick={onSave}>
-              Сохранить
-            </button>
-          </div>
-        </Panel>
+        {settingsTab === "system" ? (
+          <>
+            <Panel title="Оформление" subtitle="Настройка внешнего вида интерфейса">
+              <div className="theme-switch">
+                <button className={`theme-switch__item ${theme === "dark" ? "is-selected" : ""}`} type="button" onClick={() => onThemeChange("dark")}>
+                  <span>☾</span>
+                  <strong>Темная тема</strong>
+                </button>
+                <button className={`theme-switch__item ${theme === "light" ? "is-selected" : ""}`} type="button" onClick={() => onThemeChange("light")}>
+                  <span>☀</span>
+                  <strong>Светлая тема</strong>
+                </button>
+              </div>
+              <p className="hint">Выбранная тема сохраняется после нажатия на кнопку сохранения.</p>
+            </Panel>
 
-        <Panel title="Актуальные бенчи партнёров" subtitle="Прямые ссылки на действующие партнёрские бенчи из общего реестра">
-          {partnerBenchSources?.length ? (
-            <div className="settings-stack">
-              {partnerBenchSources.map((item) => (
-                <div key={`${item.name}-${item.source_url}`} className="dialog-card__row">
-                  <span>{item.name}</span>
-                  <strong>
-                    <a href={item.source_url} target="_blank" rel="noreferrer">
-                      Открыть бенч
-                    </a>
-                  </strong>
+            <Panel title="Время жизни записей (TTL)" subtitle="Настройка срока актуальности вакансий и бенча">
+              <div className="form-grid">
+                <Field
+                  label="TTL по умолчанию (дней)"
+                  value={settings.ttlDefault}
+                  hint="Стандартный срок актуальности записи"
+                  onChange={(value) => onSettingsChange("ttlDefault", value)}
+                />
+                <Field
+                  label="TTL для long-term (дней)"
+                  value={settings.ttlLongTerm}
+                  hint="Увеличенный срок для долгосрочных проектов"
+                  onChange={(value) => onSettingsChange("ttlLongTerm", value)}
+                />
+              </div>
+            </Panel>
+
+            <Panel title="Параметры рекрутинга" subtitle="Настройка алгоритма подбора совпадений">
+              <div className="form-grid form-grid--single">
+                <Field
+                  label="Минимальный порог релевантности (%)"
+                  value={settings.matchThreshold}
+                  hint="Совпадения ниже этого порога не показываются"
+                  onChange={(value) => onSettingsChange("matchThreshold", value)}
+                />
+              </div>
+              <div className="editor-footer">
+                <button className="btn btn--ghost" type="button" onClick={onReset}>
+                  Сбросить
+                </button>
+                <button className="btn btn--primary" type="button" onClick={onSave}>
+                  Сохранить
+                </button>
+              </div>
+            </Panel>
+
+            <Panel title="Актуальные бенчи партнёров" subtitle="Прямые ссылки на действующие партнёрские бенчи из общего реестра">
+              {partnerBenchSources?.length ? (
+                <div className="settings-stack">
+                  {partnerBenchSources.map((item) => (
+                    <div key={`${item.name}-${item.source_url}`} className="dialog-card__row">
+                      <span>{item.name}</span>
+                      <strong>
+                        <a href={item.source_url} target="_blank" rel="noreferrer">
+                          Открыть бенч
+                        </a>
+                      </strong>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="hint">Список ещё не загружен.</p>
-          )}
-        </Panel>
+              ) : (
+                <p className="hint">Список ещё не загружен.</p>
+              )}
+            </Panel>
+          </>
+        ) : null}
       </div>
     </section>
   );
 }
 
-function PageHeading({ title, subtitle, actionLabel, onAction }) {
+function RoleDictionaryPanel({ items, onSave }) {
+  const [draft, setDraft] = React.useState([]);
+
+  React.useEffect(() => {
+    setDraft((items || []).map((item) => ({
+      id: item.id,
+      label: item.label,
+      aliases: Array.isArray(item.aliases) ? item.aliases.join(", ") : ""
+    })));
+  }, [items]);
+
+  return (
+    <Panel title="Справочник ролей" subtitle="И вакансии, и бенч мэпятся в этот единый список">
+      <div className="settings-stack">
+        {(draft || []).map((item, index) => (
+          <div key={`${item.id}-${index}`} className="managed-editor">
+            <div className="form-grid">
+              <Field label="Код" value={item.id} hint="Служебный идентификатор" onChange={(value) => setDraft((prev) => prev.map((entry, entryIndex) => entryIndex === index ? { ...entry, id: value } : entry))} />
+              <Field label="Каноническая роль" value={item.label} hint="Как роль будет показываться во фронте" onChange={(value) => setDraft((prev) => prev.map((entry, entryIndex) => entryIndex === index ? { ...entry, label: value } : entry))} />
+            </div>
+            <Field label="Алиасы" value={item.aliases} hint="Через запятую: сырые названия, стек, сокращения" onChange={(value) => setDraft((prev) => prev.map((entry, entryIndex) => entryIndex === index ? { ...entry, aliases: value } : entry))} />
+            <div className="editor-footer">
+              <button className="btn btn--ghost" type="button" onClick={() => setDraft((prev) => prev.filter((_, entryIndex) => entryIndex !== index))}>
+                Удалить роль
+              </button>
+            </div>
+          </div>
+        ))}
+        <div className="editor-footer">
+          <button className="btn btn--ghost" type="button" onClick={() => setDraft((prev) => [...prev, { id: `role_${prev.length + 1}`, label: "", aliases: "" }])}>
+            Добавить роль
+          </button>
+          <button className="btn btn--primary" type="button" onClick={() => onSave(draft)}>
+            Сохранить справочник
+          </button>
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+function ManagedEntitiesPanel({ title, entityType, items, onSave, onDelete }) {
+  const [editingId, setEditingId] = React.useState(null);
+  const [draft, setDraft] = React.useState({});
+
+  const startEdit = (item) => {
+    setEditingId(item.id);
+    setDraft({
+      title: item.title ?? "",
+      role: item.canonical_role ?? item.role ?? "",
+      grade: item.grade ?? "",
+      location: item.location ?? "",
+      status: item.status ?? "active"
+    });
+  };
+
+  const saveEdit = async (item) => {
+    await onSave(entityType, item.id, draft);
+    setEditingId(null);
+    setDraft({});
+  };
+
+  return (
+    <Panel title={title} subtitle="Редактирование активных карточек и скрытие мусорных записей">
+      {items?.length ? (
+        <div className="settings-stack">
+          {items.map((item) => {
+            const isEditing = editingId === item.id;
+            return (
+              <div key={item.id} className="managed-editor">
+                {isEditing ? (
+                  <>
+                    <div className="form-grid">
+                      <Field label="Название" value={draft.title ?? ""} hint="Для вакансии это заголовок, для бенча это ФИО/ярлык" onChange={(value) => setDraft((prev) => ({ ...prev, title: value }))} />
+                      <Field label="Роль" value={draft.role ?? ""} hint="Каноническая роль из справочника" onChange={(value) => setDraft((prev) => ({ ...prev, role: value }))} />
+                    </div>
+                    <div className="form-grid">
+                      <Field label="Грейд" value={draft.grade ?? ""} hint="Junior / Middle / Senior ..." onChange={(value) => setDraft((prev) => ({ ...prev, grade: value }))} />
+                      <Field label="Локация" value={draft.location ?? ""} hint="Город или формат" onChange={(value) => setDraft((prev) => ({ ...prev, location: value }))} />
+                    </div>
+                    <Field label="Статус" value={draft.status ?? ""} hint="active / hidden / closed / hired" onChange={(value) => setDraft((prev) => ({ ...prev, status: value }))} />
+                    <div className="editor-footer">
+                      <button className="btn btn--ghost" type="button" onClick={() => { setEditingId(null); setDraft({}); }}>
+                        Отмена
+                      </button>
+                      <button className="btn btn--primary" type="button" onClick={() => saveEdit(item)}>
+                        Сохранить
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="managed-editor__summary">
+                      <div>
+                        <div className="cell-title">{item.title || EMPTY_INFO_TEXT}</div>
+                        <div className="cell-subtitle">
+                          {(item.canonical_role || item.role || EMPTY_INFO_TEXT)} · {item.grade || EMPTY_INFO_TEXT} · {item.location || EMPTY_INFO_TEXT}
+                        </div>
+                        <div className="cell-subtitle">
+                          {item.owner || EMPTY_INFO_TEXT} · {item.status || EMPTY_INFO_TEXT}
+                        </div>
+                      </div>
+                      <div className="panel-actions">
+                        <button className="btn btn--ghost" type="button" onClick={() => startEdit(item)}>
+                          Редактировать
+                        </button>
+                        <button className="btn btn--ghost" type="button" onClick={() => onDelete(entityType, item.id)}>
+                          Скрыть
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="hint">Записей пока нет.</p>
+      )}
+    </Panel>
+  );
+}
+
+function PageHeading({ title, subtitle, actionLabel, onAction, extraActionLabel, onExtraAction }) {
   return (
     <div className="page-heading">
       <div>
         <h1>{title}</h1>
         <p>{subtitle}</p>
       </div>
-      {actionLabel ? (
-        <button className="btn btn--ghost" type="button" onClick={onAction}>
-          ⟳ {actionLabel}
-        </button>
+      {(actionLabel || extraActionLabel) ? (
+        <div className="panel-actions">
+          {extraActionLabel ? (
+            <button className="btn btn--ghost" type="button" onClick={onExtraAction}>
+              ↓ {extraActionLabel}
+            </button>
+          ) : null}
+          {actionLabel ? (
+            <button className="btn btn--ghost" type="button" onClick={onAction}>
+              ⟳ {actionLabel}
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
@@ -1880,8 +2677,8 @@ function ActionDialog({ title, rows, onClose }) {
         <div className="dialog-card__body">
           {rows.map((row) => {
             const normalizedRow = Array.isArray(row) ? { label: row[0], value: row[1] } : row;
-            const label = normalizedRow?.label ?? "—";
-            const value = normalizedRow?.value || "—";
+            const label = normalizedRow?.label ?? EMPTY_INFO_TEXT;
+            const value = normalizedRow?.value || EMPTY_INFO_TEXT;
             const href = normalizedRow?.href;
 
             return (
@@ -1953,7 +2750,7 @@ function Table({ columns, rows, emptyMessage = "Результатов нет." 
 }
 
 function TagList({ items }) {
-  if (!items.length) return <span className="muted">—</span>;
+  if (!items.length) return <span className="muted">{EMPTY_INFO_TEXT}</span>;
   return (
     <div className="tag-list">
       {items.map((item) => (
@@ -1978,9 +2775,9 @@ function CompareCard({ title, name, subtitle, stack, grade, rate, location, iden
         <Badge tone="blue">{grade}</Badge>
         <span>{rate}</span>
       </div>
-      {location && location !== "—" ? <div className="cell-subtitle">Локация: {location}</div> : null}
-      {identityHint && identityHint !== "—" ? <div className="cell-subtitle">Ориентир в списке: {identityHint}</div> : null}
-      {reference ? <div className="cell-subtitle">{reference}</div> : null}
+      {location && location !== "—" && location !== EMPTY_INFO_TEXT ? <div className="cell-subtitle">Локация: {location}</div> : null}
+      {identityHint && identityHint !== "—" && identityHint !== EMPTY_INFO_TEXT ? <div className="cell-subtitle">Ориентир в списке: {identityHint}</div> : null}
+      {reference ? <div className="cell-subtitle">Таблица: {reference}</div> : null}
       {sourceUrl ? (
         <div className="compare-card__meta">
           <a href={sourceUrl} target="_blank" rel="noreferrer">

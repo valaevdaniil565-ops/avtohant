@@ -10,6 +10,7 @@ from backend.app.db.session import get_engine
 router = APIRouter()
 
 _OCTAL_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
+_MOJIBAKE_RE = re.compile(r"[ГђГ‘]|Р[А-яЁёA-Za-z]|С[А-яЁёA-Za-z]|Ð|Ñ|Ѓ|�")
 
 
 def _decode_escaped_preview(value: object) -> str:
@@ -29,6 +30,29 @@ def _decode_escaped_preview(value: object) -> str:
         index += 1
 
     return bytes(parts).decode("utf-8", "replace")
+
+
+def _repair_text_value(value: object) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+
+    candidates = [text]
+    for encoding in ("cp1251", "latin1"):
+        try:
+            repaired = text.encode(encoding, errors="ignore").decode("utf-8", errors="ignore").strip()
+        except Exception:
+            repaired = ""
+        if repaired:
+            candidates.append(repaired)
+
+    def _score(candidate: str) -> tuple[int, int, int]:
+        cyr = len(re.findall(r"[А-Яа-яЁё]", candidate))
+        lat = len(re.findall(r"[A-Za-z]", candidate))
+        penalty = 1000 if _MOJIBAKE_RE.search(candidate) else 0
+        return (cyr + lat - penalty, cyr, lat)
+
+    return max(candidates, key=_score)
 
 
 @router.get("")
@@ -56,10 +80,13 @@ def list_inbox(limit: int = 100) -> dict[str, object]:
     )
     with engine.begin() as connection:
         rows = connection.execute(query, {"limit": max(1, min(limit, 500))}).mappings().all()
+
     items = []
     for row in rows:
         item = dict(row)
         item["type"] = "Входящее"
-        item["preview"] = _decode_escaped_preview(item.get("preview"))
+        item["source"] = _repair_text_value(item.get("source"))
+        item["author"] = _repair_text_value(item.get("author"))
+        item["preview"] = _repair_text_value(_decode_escaped_preview(item.get("preview")))
         items.append(item)
     return {"items": items}

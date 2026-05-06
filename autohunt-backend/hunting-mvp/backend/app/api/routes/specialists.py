@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 
-from app.use_cases.entities import get_specialist, get_specialist_matches, list_sources_for_entity, list_specialists
+from app.use_cases.entities import count_specialists, get_specialist, get_specialist_matches, list_sources_for_entity, list_specialists
 from backend.app.api.serializers import normalize_row
 from backend.app.api.deps import get_ollama_client
 from backend.app.api.schemas import MatchHit, MatchListResponse, MatchScoreComponents, SourceTraceItem, SpecialistDetailResponse, SpecialistItem, SpecialistListResponse
@@ -15,8 +15,10 @@ def list_specialists_endpoint(
     offset: int = Query(default=0, ge=0),
     bench_scope: str = Query(default="all", pattern="^(all|own|partner)$"),
 ) -> SpecialistListResponse:
-    items = [SpecialistItem(**normalize_row(row)) for row in list_specialists(get_engine(), limit=limit, offset=offset, bench_scope=bench_scope)]
-    return SpecialistListResponse(items=items, total=len(items), limit=limit, offset=offset)
+    engine = get_engine()
+    items = [SpecialistItem(**normalize_row(row)) for row in list_specialists(engine, limit=limit, offset=offset, bench_scope=bench_scope)]
+    total = count_specialists(engine, bench_scope=bench_scope)
+    return SpecialistListResponse(items=items, total=total, limit=limit, offset=offset)
 
 
 @router.get("/{specialist_id}", response_model=SpecialistDetailResponse)

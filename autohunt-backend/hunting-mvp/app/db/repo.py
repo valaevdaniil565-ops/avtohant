@@ -51,8 +51,9 @@ def generate_specialist_synthetic_id(data: dict[str, Any]) -> str:
 
 def build_search_text(entity: dict) -> str:
     parts: list[str] = []
-    if entity.get("role"):
-        parts.append(f"Роль: {entity['role']}")
+    role_value = entity.get("canonical_role") or entity.get("role")
+    if role_value:
+        parts.append(f"Роль: {role_value}")
     if entity.get("stack"):
         parts.append("Технологии: " + ", ".join(entity["stack"]))
     if entity.get("grade"):
@@ -122,7 +123,34 @@ class Repo:
               CASE WHEN CAST(:status AS varchar)='closed' THEN NOW() ELSE NULL END
             )
             ON CONFLICT(synthetic_id) DO UPDATE
-              SET updated_at = NOW()
+              SET role = CASE
+                    WHEN NULLIF(EXCLUDED.role, '') IS NOT NULL AND EXCLUDED.role <> 'Unknown'
+                    THEN EXCLUDED.role
+                    ELSE vacancies.role
+                  END,
+                  stack = CASE
+                    WHEN EXCLUDED.stack IS NOT NULL AND jsonb_array_length(EXCLUDED.stack) > 0
+                    THEN EXCLUDED.stack
+                    ELSE vacancies.stack
+                  END,
+                  grade = COALESCE(EXCLUDED.grade, vacancies.grade),
+                  experience_years = COALESCE(EXCLUDED.experience_years, vacancies.experience_years),
+                  rate_min = COALESCE(EXCLUDED.rate_min, vacancies.rate_min),
+                  rate_max = COALESCE(EXCLUDED.rate_max, vacancies.rate_max),
+                  currency = COALESCE(EXCLUDED.currency, vacancies.currency),
+                  company = COALESCE(NULLIF(EXCLUDED.company, ''), vacancies.company),
+                  location = COALESCE(NULLIF(EXCLUDED.location, ''), vacancies.location),
+                  description = COALESCE(NULLIF(EXCLUDED.description, ''), vacancies.description),
+                  original_text = COALESCE(NULLIF(EXCLUDED.original_text, ''), vacancies.original_text),
+                  embedding = COALESCE(EXCLUDED.embedding, vacancies.embedding),
+                  status = COALESCE(EXCLUDED.status, vacancies.status),
+                  expires_at = NOW() + (:expires_days || ' days')::interval,
+                  close_reason = COALESCE(NULLIF(EXCLUDED.close_reason, ''), vacancies.close_reason),
+                  closed_at = CASE
+                    WHEN COALESCE(EXCLUDED.status, vacancies.status) = 'closed' THEN NOW()
+                    ELSE NULL
+                  END,
+                  updated_at = NOW()
             RETURNING id
             """
         )

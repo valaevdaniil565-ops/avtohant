@@ -1,0 +1,1166 @@
+[
+  {
+    "id": "ROLE-001",
+    "label": "Тестировщик (QA): ручное тестирование",
+    "aliases": [
+      "QA Manual",
+      "Manual QA",
+      "тестировщик ручной",
+      "QA Engineer",
+      "функциональный тестировщик",
+      "qa manual",
+      "manual qa",
+      "qa",
+      "тестировщик",
+      "ручное тестирование",
+      "функциональное тестирование",
+      "Тестировщик (QA): ручное тестирование"
+    ],
+    "group": "QA / Testing",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1600,
+    "middle_rate": 2200,
+    "senior_rate": 2600,
+    "frequency": 30,
+    "priority": "Высокий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-002",
+    "label": "Тестировщик (QA): автотестирование",
+    "aliases": [
+      "AQA",
+      "QA Auto",
+      "SDET",
+      "automation QA",
+      "автотестировщик",
+      "aqa",
+      "qa auto",
+      "automation",
+      "автотесты",
+      "pytest",
+      "selenium",
+      "sdet",
+      "Тестировщик (QA): автотестирование"
+    ],
+    "group": "QA / Testing",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1850,
+    "middle_rate": 2600,
+    "senior_rate": 3000,
+    "frequency": 4,
+    "priority": "Высокий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-003",
+    "label": "Нагрузочный тестировщик",
+    "aliases": [
+      "Load Tester",
+      "Performance Engineer",
+      "инженер нагрузочного тестирования",
+      "нагрузочное тестирование",
+      "performance",
+      "load testing",
+      "jmeter",
+      "gatling",
+      "Нагрузочный тестировщик"
+    ],
+    "group": "QA / Testing",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1850,
+    "middle_rate": 2600,
+    "senior_rate": 3000,
+    "frequency": 0,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-004",
+    "label": "Бизнес-аналитик",
+    "aliases": [
+      "BA",
+      "Business Analyst",
+      "бизнес аналитик",
+      "бизнес-аналитик",
+      "ba",
+      "business analyst",
+      "требования",
+      "процессы",
+      "Бизнес-аналитик"
+    ],
+    "group": "Analytics",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1850,
+    "middle_rate": 2650,
+    "senior_rate": 3100,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-005",
+    "label": "Системный аналитик",
+    "aliases": [
+      "SA",
+      "System Analyst",
+      "системный аналитик",
+      "sa",
+      "system analyst",
+      "api",
+      "интеграции",
+      "микросервисы",
+      "uml",
+      "bpmn",
+      "Системный аналитик"
+    ],
+    "group": "Analytics",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2700,
+    "senior_rate": 3300,
+    "frequency": 21,
+    "priority": "Высокий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-006",
+    "label": "Java-разработчик",
+    "aliases": [
+      "Java Developer",
+      "Backend Java",
+      "Java Engineer",
+      "java",
+      "spring",
+      "spring boot",
+      "hibernate",
+      "kafka",
+      "postgres",
+      "microservices",
+      "Java-разработчик"
+    ],
+    "group": "Backend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2800,
+    "senior_rate": 3450,
+    "frequency": 27,
+    "priority": "Высокий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-007",
+    "label": "PHP-разработчик",
+    "aliases": [
+      "PHP Developer",
+      "Laravel",
+      "Yii",
+      "Symfony",
+      "Bitrix",
+      "php",
+      "laravel",
+      "yii",
+      "symfony",
+      "bitrix",
+      "backend php",
+      "PHP-разработчик"
+    ],
+    "group": "Backend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1850,
+    "middle_rate": 2650,
+    "senior_rate": 3100,
+    "frequency": 2,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-008",
+    "label": ".NET-разработчик",
+    "aliases": [
+      ".NET Developer",
+      "C# Developer",
+      "Dotnet",
+      ".net",
+      "dotnet",
+      "c#",
+      "asp.net",
+      "ef core",
+      ".NET-разработчик"
+    ],
+    "group": "Backend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2700,
+    "senior_rate": 3300,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-009",
+    "label": "Golang-разработчик",
+    "aliases": [
+      "Go Developer",
+      "Golang Developer",
+      "go",
+      "golang",
+      "backend go",
+      "микросервисы",
+      "grpc",
+      "Golang-разработчик"
+    ],
+    "group": "Backend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2800,
+    "senior_rate": 3450,
+    "frequency": 6,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-010",
+    "label": "Python-разработчик",
+    "aliases": [
+      "Python Developer",
+      "ML Engineer",
+      "Python engineer",
+      "python",
+      "django",
+      "fastapi",
+      "flask",
+      "ml",
+      "pytorch",
+      "pandas",
+      "backend python",
+      "Python-разработчик"
+    ],
+    "group": "Backend / ML",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2700,
+    "senior_rate": 3300,
+    "frequency": 5,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-011",
+    "label": "Angular-разработчик",
+    "aliases": [
+      "Angular Developer",
+      "Frontend Angular",
+      "angular",
+      "typescript",
+      "rxjs",
+      "frontend",
+      "Angular-разработчик"
+    ],
+    "group": "Frontend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1900,
+    "middle_rate": 2600,
+    "senior_rate": 3200,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-012",
+    "label": "Vue-разработчик",
+    "aliases": [
+      "Vue Developer",
+      "Frontend Vue",
+      "vue",
+      "vue.js",
+      "nuxt",
+      "frontend",
+      "Vue-разработчик"
+    ],
+    "group": "Frontend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1900,
+    "middle_rate": 2600,
+    "senior_rate": 3200,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-013",
+    "label": "React-разработчик",
+    "aliases": [
+      "React Developer",
+      "Frontend React",
+      "JS",
+      "TS Developer",
+      "react",
+      "reactjs",
+      "next.js",
+      "javascript",
+      "typescript",
+      "frontend",
+      "React-разработчик"
+    ],
+    "group": "Frontend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1900,
+    "middle_rate": 2600,
+    "senior_rate": 3200,
+    "frequency": 20,
+    "priority": "Высокий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-014",
+    "label": "UX/UI Дизайнер",
+    "aliases": [
+      "UI",
+      "UX Designer",
+      "Product Designer",
+      "дизайнер интерфейсов",
+      "ux",
+      "ui",
+      "ui ux",
+      "дизайнер",
+      "figma",
+      "design system",
+      "прототип",
+      "UX/UI Дизайнер"
+    ],
+    "group": "Design",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1600,
+    "middle_rate": 2200,
+    "senior_rate": 2650,
+    "frequency": 6,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-015",
+    "label": "Android-разработчик",
+    "aliases": [
+      "Android Developer",
+      "Kotlin Android",
+      "android",
+      "kotlin",
+      "java android",
+      "mobile",
+      "Android-разработчик"
+    ],
+    "group": "Mobile",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2800,
+    "senior_rate": 3500,
+    "frequency": 9,
+    "priority": "Высокий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-016",
+    "label": "iOS-разработчик",
+    "aliases": [
+      "iOS Developer",
+      "Swift Developer",
+      "ios",
+      "swift",
+      "objective-c",
+      "mobile",
+      "iOS-разработчик"
+    ],
+    "group": "Mobile",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2800,
+    "senior_rate": 3500,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-017",
+    "label": "Администратор проектов 1С",
+    "aliases": [
+      "Админ проектов 1С",
+      "координатор 1С",
+      "администратор проектов 1с",
+      "админ 1с",
+      "координация 1с",
+      "Администратор проектов 1С"
+    ],
+    "group": "1C",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1500,
+    "middle_rate": 2400,
+    "senior_rate": 2850,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-018",
+    "label": "Аналитик 1С",
+    "aliases": [
+      "1С аналитик",
+      "ведущий аналитик 1С",
+      "аналитик 1с",
+      "erp",
+      "ут",
+      "зуп",
+      "бух",
+      "ух",
+      "регламентированный учет",
+      "Аналитик 1С"
+    ],
+    "group": "1C",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2700,
+    "senior_rate": 3300,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-019",
+    "label": "Консультант 1С",
+    "aliases": [
+      "1С консультант",
+      "функциональный консультант 1С",
+      "консультант 1с",
+      "erp",
+      "зуп",
+      "бух",
+      "ут",
+      "сопровождение 1с",
+      "Консультант 1С"
+    ],
+    "group": "1C",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2700,
+    "senior_rate": 3300,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-020",
+    "label": "Разработчик 1С",
+    "aliases": [
+      "1C Developer",
+      "программист 1С",
+      "ведущий разработчик 1С",
+      "разработчик 1с",
+      "программист 1с",
+      "1с:erp",
+      "1с",
+      "bsl",
+      "Разработчик 1С"
+    ],
+    "group": "1C",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2700,
+    "senior_rate": 3300,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-021",
+    "label": "Тестировщик 1С",
+    "aliases": [
+      "QA 1C",
+      "тестировщик 1С",
+      "тестировщик 1с",
+      "qa 1с",
+      "тестирование 1с",
+      "Тестировщик 1С"
+    ],
+    "group": "1C",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1600,
+    "middle_rate": 2200,
+    "senior_rate": 2600,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-022",
+    "label": "Функциональный архитектор 1С",
+    "aliases": [
+      "Архитектор 1С",
+      "функциональный архитектор",
+      "архитектор 1с",
+      "функциональный архитектор 1с",
+      "erp архитектура",
+      "Функциональный архитектор 1С"
+    ],
+    "group": "1C",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": 3300,
+    "senior_rate": 3900,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-023",
+    "label": "DevOps",
+    "aliases": [
+      "DevOps Engineer",
+      "SRE",
+      "Cloud Engineer",
+      "devops",
+      "sre",
+      "docker",
+      "kubernetes",
+      "ci",
+      "cd",
+      "linux",
+      "terraform",
+      "helm",
+      "DevOps"
+    ],
+    "group": "Infrastructure",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2800,
+    "senior_rate": 3450,
+    "frequency": 14,
+    "priority": "Высокий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-024",
+    "label": "Специалист по сопровождению ПО",
+    "aliases": [
+      "Support Engineer",
+      "L2",
+      "L3",
+      "инженер поддержки",
+      "сопровождение",
+      "поддержка",
+      "support",
+      "l2",
+      "l3",
+      "сервис-менеджер",
+      "Специалист по сопровождению ПО"
+    ],
+    "group": "Support",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1550,
+    "middle_rate": 2100,
+    "senior_rate": 2500,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-025",
+    "label": "Data/DWH-аналитик",
+    "aliases": [
+      "Data Analyst",
+      "DWH Analyst",
+      "BI Analyst",
+      "data analyst",
+      "дата аналитик",
+      "dwh",
+      "bi",
+      "power bi",
+      "tableau",
+      "sql",
+      "витрины",
+      "Data/DWH-аналитик"
+    ],
+    "group": "Data",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2750,
+    "senior_rate": 3400,
+    "frequency": 3,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-026",
+    "label": "Разработчик БД/ETL",
+    "aliases": [
+      "ETL Developer",
+      "DB Developer",
+      "SQL Developer",
+      "etl",
+      "airflow",
+      "sql",
+      "db developer",
+      "dwh",
+      "oracle",
+      "postgresql",
+      "Разработчик БД/ETL"
+    ],
+    "group": "Data",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2750,
+    "senior_rate": 3400,
+    "frequency": 2,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-027",
+    "label": "Архитектор ПО",
+    "aliases": [
+      "Software Architect",
+      "Solution Architect",
+      "архитектор решений",
+      "архитектор по",
+      "solution architect",
+      "software architect",
+      "архитектура",
+      "highload",
+      "Архитектор ПО"
+    ],
+    "group": "Architecture",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": 4000,
+    "senior_rate": 4500,
+    "frequency": 0,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-028",
+    "label": "Администратор проектов",
+    "aliases": [
+      "Project Administrator",
+      "координатор проекта",
+      "администратор проектов",
+      "координатор",
+      "project admin",
+      "документооборот",
+      "Администратор проектов"
+    ],
+    "group": "Management",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1500,
+    "middle_rate": 2400,
+    "senior_rate": 2850,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-029",
+    "label": "Руководитель проектов",
+    "aliases": [
+      "Project Manager",
+      "PM",
+      "менеджер проекта",
+      "project manager",
+      "руководитель проектов",
+      "pm",
+      "delivery",
+      "планирование",
+      "риски",
+      "Руководитель проектов"
+    ],
+    "group": "Management",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1950,
+    "middle_rate": 2800,
+    "senior_rate": 3450,
+    "frequency": 2,
+    "priority": "Средний",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-030",
+    "label": "Технический писатель",
+    "aliases": [
+      "Technical Writer",
+      "техписатель",
+      "технический писатель",
+      "documentation",
+      "confluence",
+      "api docs",
+      "Технический писатель"
+    ],
+    "group": "Documentation",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": 1650,
+    "middle_rate": 2450,
+    "senior_rate": 2900,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Рейт-карта",
+    "comment": "Использовать как каноническую роль для нормализации вакансий и бенчей."
+  },
+  {
+    "id": "ROLE-031",
+    "label": "Frontend-разработчик (общий)",
+    "aliases": [
+      "FE Developer",
+      "Frontend",
+      "JS",
+      "TS developer",
+      "frontend",
+      "fe",
+      "javascript",
+      "typescript",
+      "верстка",
+      "spa",
+      "Frontend-разработчик (общий)"
+    ],
+    "group": "Frontend",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Высокий",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-032",
+    "label": "Backend-разработчик (общий)",
+    "aliases": [
+      "Backend Developer",
+      "серверный разработчик",
+      "backend",
+      "api",
+      "микросервисы",
+      "rest",
+      "grpc",
+      "серверная разработка",
+      "Backend-разработчик (общий)"
+    ],
+    "group": "Backend",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-033",
+    "label": "Flutter-разработчик",
+    "aliases": [
+      "Flutter Developer",
+      "Dart Developer",
+      "flutter",
+      "dart",
+      "mobile cross-platform",
+      "Flutter-разработчик"
+    ],
+    "group": "Mobile",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-034",
+    "label": "Kotlin-разработчик",
+    "aliases": [
+      "Kotlin Developer",
+      "Kotlin backend",
+      "kotlin",
+      "spring kotlin",
+      "android kotlin",
+      "Kotlin-разработчик"
+    ],
+    "group": "Backend / Mobile",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 3,
+    "priority": "Средний",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-035",
+    "label": "Scala-разработчик",
+    "aliases": [
+      "Scala Developer",
+      "scala",
+      "akka",
+      "spark",
+      "backend scala",
+      "Scala-разработчик"
+    ],
+    "group": "Backend",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Низкий",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-036",
+    "label": "MLOps-инженер",
+    "aliases": [
+      "MLops",
+      "ML platform engineer",
+      "mlops",
+      "ml platform",
+      "kubeflow",
+      "airflow",
+      "docker",
+      "model serving",
+      "MLOps-инженер"
+    ],
+    "group": "ML / Infrastructure",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-037",
+    "label": "Системный администратор",
+    "aliases": [
+      "Windows",
+      "Linux administrator",
+      "sysadmin",
+      "системный администратор",
+      "windows",
+      "linux",
+      "администрирование",
+      "инфраструктура",
+      "Системный администратор"
+    ],
+    "group": "Infrastructure",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 2,
+    "priority": "Средний",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-038",
+    "label": "Team Lead / Delivery Lead",
+    "aliases": [
+      "Тимлид",
+      "Delivery Lead",
+      "Lead Developer",
+      "team lead",
+      "delivery lead",
+      "тимлид",
+      "лидер команды",
+      "управление командой",
+      "Team Lead / Delivery Lead"
+    ],
+    "group": "Management / Tech Lead",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 2,
+    "priority": "Средний",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-039",
+    "label": "Pre-sale / Solution Consultant",
+    "aliases": [
+      "Пресейл",
+      "Presale",
+      "Solution Consultant",
+      "пресейл",
+      "presale",
+      "pre-sale",
+      "оценка",
+      "коммерческое предложение",
+      "Pre-sale / Solution Consultant"
+    ],
+    "group": "Pre-sale",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 0,
+    "priority": "Низкий",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-040",
+    "label": "Atlassian-специалист",
+    "aliases": [
+      "Jira",
+      "Confluence admin",
+      "Atlassian specialist",
+      "atlassian",
+      "jira",
+      "confluence",
+      "администрирование jira",
+      "Atlassian-специалист"
+    ],
+    "group": "Tools / Support",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Низкий",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-041",
+    "label": "Верстальщик",
+    "aliases": [
+      "HTML",
+      "CSS developer",
+      "markup developer",
+      "верстальщик",
+      "html",
+      "css",
+      "адаптивная верстка",
+      "Верстальщик"
+    ],
+    "group": "Frontend",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Низкий",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-042",
+    "label": "Bitrix24-разработчик",
+    "aliases": [
+      "Битрикс24 разработчик",
+      "Bitrix developer",
+      "битрикс24",
+      "bitrix24",
+      "crm",
+      "php",
+      "Bitrix24-разработчик"
+    ],
+    "group": "Backend / CRM",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Низкий",
+    "source": "Выгрузка задач / требуется ставка",
+    "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+  }
+]

@@ -4,6 +4,9 @@ import logging
 import os
 import time
 
+from dotenv import load_dotenv
+
+from app.config import resolve_env_path
 from app.use_cases.jobs import ensure_jobs_table, schedule_interval_jobs
 from backend.app.db.session import get_engine
 
@@ -13,6 +16,9 @@ def setup_logging() -> None:
 
 
 def main() -> None:
+    env_path = resolve_env_path()
+    if env_path is not None:
+        load_dotenv(env_path, override=False)
     setup_logging()
     logger = logging.getLogger("backend.scheduler")
     engine = get_engine()

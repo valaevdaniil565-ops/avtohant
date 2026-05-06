@@ -34,6 +34,10 @@ class EntitySourceResponse(BaseModel):
 class EntityBase(BaseModel):
     id: str
     role: str
+    canonical_role: Optional[str] = None
+    role_alias: Optional[str] = None
+    role_dictionary_id: Optional[str] = None
+    role_mapped: bool = False
     stack: list[str] = Field(default_factory=list)
     grade: Optional[str] = None
     experience_years: Optional[int] = None
@@ -44,6 +48,7 @@ class EntityBase(BaseModel):
     description: Optional[str] = None
     original_text: Optional[str] = None
     status: Optional[str] = None
+    published_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
@@ -253,7 +258,19 @@ class JobRetryResponse(BaseModel):
 class HideBySourceResponse(BaseModel):
     source_ref: str
     matched_sources: int
-    hidden_entities: int
+
+
+class ExportSaveRequest(BaseModel):
+    filename: str
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+
+
+class ExportSaveResponse(BaseModel):
+    status: str
+    filename: str
+    path: str
+    rows: int
 
 
 class OwnBenchStatusPayload(BaseModel):
@@ -292,6 +309,63 @@ class SettingsUpdateRequest(BaseModel):
 
 class SettingsUpdateResponse(BaseModel):
     updated: list[SettingItem]
+
+
+class RoleDictionaryItem(BaseModel):
+    id: str
+    label: str
+    aliases: list[str] = Field(default_factory=list)
+
+
+class RoleDictionaryResponse(BaseModel):
+    items: list[RoleDictionaryItem]
+
+
+class RoleDictionaryUpdateRequest(BaseModel):
+    items: list[RoleDictionaryItem]
+
+
+class ManagedEntityItem(BaseModel):
+    id: str
+    entity_type: Literal["vacancy", "specialist"]
+    title: str
+    role: str
+    canonical_role: Optional[str] = None
+    grade: Optional[str] = None
+    rate: Optional[str] = None
+    location: Optional[str] = None
+    owner: Optional[str] = None
+    status: Optional[str] = None
+    source_url: Optional[str] = None
+    source_display: Optional[str] = None
+    is_internal: Optional[bool] = None
+    updated_at: Optional[datetime] = None
+
+
+class ManagedEntityListResponse(BaseModel):
+    items: list[ManagedEntityItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class ManagedEntityUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    role: Optional[str] = None
+    grade: Optional[str] = None
+    location: Optional[str] = None
+    status: Optional[str] = None
+    company: Optional[str] = None
+    owner: Optional[str] = None
+    rate_min: Optional[int] = None
+    rate_max: Optional[int] = None
+    currency: Optional[str] = None
+    is_internal: Optional[bool] = None
+
+
+class ManagedEntityMutationResponse(BaseModel):
+    status: str
+    item: ManagedEntityItem
 
 
 class AuditEventItem(BaseModel):
@@ -354,9 +428,10 @@ class TelegramChannelItem(BaseModel):
 
 
 class TelegramChannelUpsertRequest(BaseModel):
-    telegram_id: int
-    title: str
+    telegram_id: Optional[int] = None
+    title: Optional[str] = None
     username: Optional[str] = None
+    channel_ref: Optional[str] = None
     source_kind: Literal["chat", "channel", "vacancy", "bench"] = "chat"
     is_active: bool = True
 

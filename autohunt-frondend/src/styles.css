@@ -663,6 +663,22 @@ button:hover {
   gap: 18px;
 }
 
+.managed-editor {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg-soft);
+}
+
+.managed-editor__summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 .match-card {
   padding: 22px;
 }

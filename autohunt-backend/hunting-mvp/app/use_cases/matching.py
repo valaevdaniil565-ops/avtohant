@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Optional
 
@@ -8,7 +9,7 @@ from sqlalchemy import text
 from app.integrations.mcp_source_fetcher.client import MCPSourceFetcherClient
 from app.services.match_catalog import detect_primary_catalog_profile
 
-MATCH_THRESHOLD = 0.50
+MATCH_THRESHOLD = 0.55
 
 _MOJIBAKE_RE = re.compile(r"[ÐÑ]|Р[А-яA-Za-zЁё]|С[А-яA-Za-zЁё]|вЂ|Ѓ|�")
 
@@ -28,6 +29,9 @@ _MATCH_PRIMARY_EXACT_ALIASES = {
     "c": "c",
     "java": "java",
     "python": "python",
+    "py": "python",
+    "питон": "python",
+    "питонист": "python",
     "php": "php",
     "go": "go",
     "golang": "go",
@@ -47,6 +51,8 @@ _MATCH_PRIMARY_EXACT_ALIASES = {
     "qa": "qa",
     "aqa": "qa",
     "devops": "devops",
+    "девопс": "devops",
+    "девоп": "devops",
     "sre": "devops",
     "systemanalyst": "systemanalyst",
     "системныйаналитик": "systemanalyst",
@@ -78,7 +84,7 @@ _MATCH_PRIMARY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("productmanager", re.compile(r"(?i)\b(product\s*manager)\b")),
     ("projectmanager", re.compile(r"(?i)\b(project\s*manager|delivery\s*manager|scrum\s*master)\b")),
     ("designer", re.compile(r"(?i)\b(designer|ux/ui|ui/ux|ux\s*designer|ui\s*designer|дизайнер)\b")),
-    ("devops", re.compile(r"(?i)\b(devops|platform\s*engineer)\b")),
+    ("devops", re.compile(r"(?i)\b(devops|platform\s*engineer|sre|девопс\w*|девоп\w*)\b")),
     ("qa", re.compile(r"(?i)\b(aqa|qa|quality\s*assurance|tester|тестиров\w*)\b")),
     ("flutter", re.compile(r"(?i)\bflutter\b")),
     ("ios", re.compile(r"(?i)\b(ios|objective[- ]?c)\b")),
@@ -89,7 +95,7 @@ _MATCH_PRIMARY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("cplusplus", re.compile(r"(?i)\b(c\+\+|cplusplus)\b")),
     ("c", re.compile(r"(?i)(?:^|[^a-z0-9])c(?:[^a-z0-9]|$)")),
     ("java", re.compile(r"(?i)\bjava\b(?!\s*script)")),
-    ("python", re.compile(r"(?i)\bpython\b")),
+    ("python", re.compile(r"(?i)\b(python|py|питон\w*|питонист\w*)\b")),
     ("php", re.compile(r"(?i)\bphp\b")),
     ("go", re.compile(r"(?i)\bgo(lang)?\b")),
     ("ruby", re.compile(r"(?i)\bruby\b")),
@@ -145,6 +151,93 @@ _MATCH_TOOLING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("storybook", re.compile(r"(?i)\bstorybook\b")),
     ("styledcomponents", re.compile(r"(?i)\bstyled[- ]?components\b")),
 )
+_SECONDARY_CANONICAL_ALIASES = {
+    "python": "python",
+    "py": "python",
+    "питон": "python",
+    "питонист": "python",
+    "pythondeveloper": "python",
+    "django": "django",
+    "fastapi": "fastapi",
+    "flask": "flask",
+    "java": "java",
+    "kotlin": "kotlin",
+    "spring": "spring",
+    "springboot": "springboot",
+    "golang": "go",
+    "go": "go",
+    "php": "php",
+    "laravel": "laravel",
+    "symfony": "symfony",
+    "nodejs": "nodejs",
+    "node": "nodejs",
+    "nestjs": "nestjs",
+    "react": "react",
+    "reactjs": "react",
+    "vue": "vue",
+    "vuejs": "vue",
+    "angular": "angular",
+    "angularjs": "angular",
+    "typescript": "typescript",
+    "ts": "typescript",
+    "javascript": "javascript",
+    "js": "javascript",
+    "qa": "qa",
+    "aqa": "aqa",
+    "manualqa": "qa",
+    "sdet": "aqa",
+    "devops": "devops",
+    "девопс": "devops",
+    "девоп": "devops",
+    "sre": "devops",
+    "platformengineer": "devops",
+    "linux": "linux",
+    "docker": "docker",
+    "kubernetes": "kubernetes",
+    "k8s": "kubernetes",
+    "terraform": "terraform",
+    "ansible": "ansible",
+    "helm": "helm",
+    "postgres": "postgresql",
+    "postgresql": "postgresql",
+    "pg": "postgresql",
+    "oracle": "oracle",
+    "mysql": "mysql",
+    "mssql": "mssql",
+    "sqlserver": "mssql",
+    "sql": "sql",
+    "nosql": "nosql",
+    "redis": "redis",
+    "mongodb": "mongodb",
+    "mongo": "mongodb",
+    "clickhouse": "clickhouse",
+    "airflow": "airflow",
+    "spark": "spark",
+    "pyspark": "spark",
+    "kafka": "kafka",
+    "rabbitmq": "rabbitmq",
+    "rest": "rest",
+    "restapi": "rest",
+    "api": "api",
+    "soap": "soap",
+    "graphql": "graphql",
+    "jira": "jira",
+    "confluence": "confluence",
+    "bpmn": "bpmn",
+    "uml": "uml",
+    "figma": "figma",
+    "ux": "uxui",
+    "ui": "uxui",
+    "uxui": "uxui",
+    "дизайнер": "uxui",
+    "analytics": "analyst",
+    "analyst": "analyst",
+    "systemanalyst": "systemanalyst",
+    "businessanalyst": "businessanalyst",
+    "dataanalyst": "dataanalyst",
+    "1c": "1c",
+    "sap": "sap",
+}
 _MANUAL_PROFILE_LABELS = {
     "python": "Python",
     "java": "Java",
@@ -165,6 +258,37 @@ _MANUAL_PROFILE_LABELS = {
     "1c": "1C",
 }
 _MATCH_SECONDARY_STOPWORDS = {"unknown", "developer", "engineer", "specialist", "candidate", "vacancy", "роль", "stack"}
+_GENERIC_BENCH_BUCKET_MARKERS = {
+    "backend",
+    "frontend",
+    "fullstack",
+    "mobile",
+    "qa",
+    "testing",
+    "devops",
+    "sre",
+    "data",
+    "bi",
+    "ml",
+    "analyst",
+    "product",
+    "project",
+    "management",
+}
+_NON_SPECIFIC_TECH_TOKENS = {
+    "api",
+    "rest",
+    "soap",
+    "sql",
+    "jira",
+    "confluence",
+    "git",
+    "html",
+    "css",
+    "json",
+    "xml",
+    "postgresql",
+}
 _GRADE_LEVELS = {
     "intern": 0,
     "junior": 1,
@@ -192,6 +316,45 @@ _MATCH_REF_URL_RE = re.compile(r"(?im)^External source URL:\s*(.+?)\s*$")
 _MATCH_REF_RESUME_RE = re.compile(r"(?im)^(?:Резюме|Resume|CV|Ссылки на резюме)\s*:\s*(.+?)\s*$")
 _MATCH_REF_ROLE_RE = re.compile(r"(?im)^(?:Роль|Role)\s*:\s*(.+?)\s*$")
 _MATCH_REF_LOCATION_RE = re.compile(r"(?im)^(?:Локация|Location|Город|City)\s*:\s*(.+?)\s*$")
+
+
+_MATCH_PRIMARY_EXACT_ALIASES.update(
+    {
+        "системныйаналитик": "systemanalyst",
+        "бизнесаналитик": "businessanalyst",
+        "дизайнер": "designer",
+        "тестировщик": "qa",
+        "тестировщики": "qa",
+        "1с": "1c",
+    }
+)
+_MATCH_PRIMARY_PATTERNS = _MATCH_PRIMARY_PATTERNS + (
+    ("systemanalyst", re.compile(r"(?i)\b(system\s*analyst|системн\w*\s+аналит\w*)\b")),
+    ("businessanalyst", re.compile(r"(?i)\b(business\s*analyst|бизнес\w*[- ]?аналит\w*)\b")),
+    ("dataanalyst", re.compile(r"(?i)\b(data\s*analyst|аналит\w*\s+данн\w*)\b")),
+    ("designer", re.compile(r"(?i)\b(designer|ux/ui|ui/ux|ux\s*designer|ui\s*designer|дизайнер)\b")),
+    ("qa", re.compile(r"(?i)\b(aqa|qa|quality\s*assurance|tester|тестиров\w*)\b")),
+    ("1c", re.compile(r"(?i)(?:^|[^a-z0-9а-я])(1c|1с)(?:[^a-z0-9а-я]|$)")),
+)
+_MATCH_SECONDARY_STOPWORDS.add("роль")
+_REMOTE_LOCATION_TOKENS.update({"удаленка", "удаленно", "удалённо"})
+_RUSSIA_LOCATION_TOKENS.update({"россия"})
+_WORK_FORMAT_PATTERNS = _WORK_FORMAT_PATTERNS + (
+    ("remote", re.compile(r"(?i)\b(удален\w*)\b")),
+    ("hybrid", re.compile(r"(?i)\b(гибрид\w*)\b")),
+    ("office", re.compile(r"(?i)\b(офис\w*|на\s+месте)\b")),
+)
+_MATCH_REF_NAME_RE = re.compile(r"(?im)^(?:Имя|Name|Column 1)\s*:\s*(.+?)\s*$")
+_MATCH_REF_RESUME_RE = re.compile(r"(?im)^(?:Резюме|Resume|CV|Ссылки на резюме)\s*:\s*(.+?)\s*$")
+_MATCH_REF_ROLE_RE = re.compile(r"(?im)^(?:Роль|Role)\s*:\s*(.+?)\s*$")
+_MATCH_REF_LOCATION_RE = re.compile(r"(?im)^(?:Локация|Location|Город|City)\s*:\s*(.+?)\s*$")
+
+
+_MATCH_REF_NAME_RE = re.compile(r"(?im)^(?:Имя|Name|Column 1)\s*:\s*(.+?)\s*$")
+_MATCH_REF_RESUME_RE = re.compile(r"(?im)^(?:Резюме|Resume|CV|Ссылки на резюме)\s*:\s*(.+?)\s*$")
+_MATCH_REF_ROLE_RE = re.compile(r"(?im)^(?:Роль|Role)\s*:\s*(.+?)\s*$")
+_MATCH_REF_LOCATION_RE = re.compile(r"(?im)^(?:Локация|Location|Город|City)\s*:\s*(.+?)\s*$")
+_MATCH_REF_STACK_RE = re.compile(r"(?im)^(?:Стек|Stack|Технологии|Skills?)\s*:\s*(.+?)\s*$")
 
 
 def _looks_like_urlish(value: str) -> bool:
@@ -241,6 +404,194 @@ def _sanitize_match_payload(value: Any) -> Any:
     if isinstance(value, str):
         return _repair_text_value(value)
     return value
+
+
+def _parse_json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    raw = str(value or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _parse_json_list(value: Any) -> list[Any]:
+    if isinstance(value, list):
+        return value
+    raw = str(value or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _clean_text(value: Any) -> str:
+    return _repair_text_value(value)
+
+
+def _clean_list(value: Any) -> list[str]:
+    raw_items = value if isinstance(value, list) else [value]
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        text = _clean_text(item)
+        if not text:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(text)
+    return cleaned
+
+
+def _first_nonempty(*values: Any) -> str:
+    for value in values:
+        text = _clean_text(value)
+        if text:
+            return text
+    return ""
+
+
+def _sanitize_role_hint(value: Any) -> str:
+    text_value = _clean_text(value)
+    if not text_value:
+        return ""
+    first_line = text_value.splitlines()[0].strip()
+    lowered = first_line.lower()
+    if lowered.startswith(("external source kind:", "external source url:", "row:", "entity type hint:", "cv:", "resume:")):
+        return ""
+    markers = [
+        "требования:",
+        "обязанности:",
+        "ставка:",
+        "грейд:",
+        "локация:",
+        "клиент:",
+        "проект:",
+        "условия:",
+        "формат:",
+    ]
+    cut_positions = [lowered.find(marker) for marker in markers if lowered.find(marker) > 0]
+    if cut_positions:
+        first_line = first_line[: min(cut_positions)].strip(" -:|")
+    first_line = re.sub(r"(?i)^\s*id\s*[:#-]?\s*\d+\s*", "", first_line).strip()
+    first_line = re.sub(r"\s{2,}", " ", first_line)
+    if len(first_line) <= 1:
+        return ""
+    return first_line[:160].strip()
+
+
+def _structured_stack_values(structured: dict[str, Any], row_map: dict[str, Any]) -> list[str]:
+    stack_value = (
+        structured.get("stack")
+        or structured.get("tech_stack")
+        or structured.get("skills")
+        or row_map.get("stack")
+        or row_map.get("tech_stack")
+        or row_map.get("skills")
+        or []
+    )
+    if isinstance(stack_value, str):
+        parts = [part.strip() for part in re.split(r"[\n,;/|]+", stack_value) if str(part or "").strip()]
+        return _clean_list(parts)
+    return _clean_list(stack_value)
+
+
+def _source_meta_views(source_meta: dict[str, Any]) -> list[dict[str, Any]]:
+    views: list[dict[str, Any]] = [source_meta]
+    nested_meta = source_meta.get("external_metadata") or {}
+    if isinstance(nested_meta, dict):
+        views.append(nested_meta)
+        nested_structured = nested_meta.get("structured_fields") or {}
+        nested_row_map = nested_meta.get("row_map") or {}
+        if isinstance(nested_structured, dict):
+            views.append(nested_structured)
+        if isinstance(nested_row_map, dict):
+            views.append(nested_row_map)
+    structured = source_meta.get("structured_fields") or {}
+    row_map = source_meta.get("row_map") or {}
+    if isinstance(structured, dict):
+        views.append(structured)
+    if isinstance(row_map, dict):
+        views.append(row_map)
+    return views
+
+
+def _hydrate_match_entity(item: dict[str, Any], *, entity_type: str) -> dict[str, Any]:
+    source_meta = _parse_json_object(item.get("source_meta"))
+    if not source_meta:
+        raw_source_meta = item.get(f"{entity_type}_source_meta")
+        source_meta = _parse_json_object(raw_source_meta)
+    meta_views = _source_meta_views(source_meta)
+    row_map = source_meta.get("row_map") or {}
+    if not isinstance(row_map, dict):
+        row_map = {}
+    structured = source_meta.get("structured_fields") or {}
+    if not isinstance(structured, dict):
+        structured = {}
+
+    prefix = f"{entity_type}_"
+    original_text = _first_nonempty(item.get(f"{prefix}original_text"), item.get("original_text"))
+    extracted_role = _extract_text_label(original_text, _MATCH_REF_ROLE_RE)
+    extracted_location = _extract_text_label(original_text, _MATCH_REF_LOCATION_RE)
+    extracted_stack = _extract_text_label(original_text, _MATCH_REF_STACK_RE)
+    role = _sanitize_role_hint(
+        _first_nonempty(
+            item.get(f"{prefix}role"),
+            item.get("role"),
+            extracted_role,
+            *[view.get("role") for view in meta_views if isinstance(view, dict)],
+            *[view.get("specialization") for view in meta_views if isinstance(view, dict)],
+        )
+    )
+    description = _first_nonempty(
+        item.get(f"{prefix}description"),
+        item.get("description"),
+        *[view.get("description") for view in meta_views if isinstance(view, dict)],
+    )
+    location = _first_nonempty(
+        item.get(f"{prefix}location"),
+        item.get("location"),
+        extracted_location,
+        *[view.get("location") for view in meta_views if isinstance(view, dict)],
+        *[view.get("city") for view in meta_views if isinstance(view, dict)],
+    )
+    grade = _first_nonempty(
+        item.get(f"{prefix}grade"),
+        item.get("grade"),
+        *[view.get("grade") for view in meta_views if isinstance(view, dict)],
+        *[view.get("level") for view in meta_views if isinstance(view, dict)],
+    )
+    stack = _clean_list(_parse_json_list(item.get(f"{prefix}stack") or item.get("stack")) or item.get(f"{prefix}stack") or item.get("stack"))
+    if not stack:
+        stack = _structured_stack_values(structured, row_map)
+    if not stack and extracted_stack:
+        stack = _clean_list([part.strip() for part in re.split(r"[\n,;/|]+", extracted_stack) if str(part or "").strip()])
+    if not role and stack:
+        role = _sanitize_role_hint(stack[0])
+    source_display = _first_nonempty(item.get(f"{prefix}source_display"), item.get("source_display"), source_meta.get("source_display"))
+    hydrated = dict(item)
+    hydrated["source_meta"] = source_meta
+    hydrated["role"] = role
+    hydrated["description"] = description
+    hydrated["original_text"] = original_text
+    hydrated["location"] = location
+    hydrated["grade"] = grade
+    hydrated["stack"] = stack
+    hydrated["source_display"] = source_display
+    if entity_type == "specialist":
+        hydrated["specialist_source_meta"] = source_meta
+    if entity_type == "vacancy":
+        hydrated["vacancy_source_meta"] = source_meta
+    return hydrated
 
 
 def _normalize_ref_text(value: Any) -> str:
@@ -409,11 +760,16 @@ def _normalize_match_token(value: str) -> str:
     return s
 
 
+def _canonical_match_token(value: str) -> str:
+    normalized = _normalize_match_token(value)
+    return _SECONDARY_CANONICAL_ALIASES.get(normalized, normalized)
+
+
 def _unique_keep_order(values: list[str]) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for value in values:
-        key = _normalize_match_token(value)
+        key = _canonical_match_token(value)
         if not key or key in seen:
             continue
         seen.add(key)
@@ -447,7 +803,7 @@ def _primary_labels_for_text(text: str) -> list[str]:
     candidate = str(text or "").strip()
     if not candidate:
         return []
-    norm = _normalize_match_token(candidate)
+    norm = _canonical_match_token(candidate)
     exact = _MATCH_PRIMARY_EXACT_ALIASES.get(norm)
     if exact:
         return [exact]
@@ -462,7 +818,7 @@ def _tooling_labels_for_text(text: str) -> list[str]:
     candidate = str(text or "").strip()
     if not candidate:
         return []
-    norm = _normalize_match_token(candidate)
+    norm = _canonical_match_token(candidate)
     exact = _MATCH_TOOLING_EXACT_ALIASES.get(norm)
     if exact:
         return [exact]
@@ -477,26 +833,65 @@ def _secondary_tokens_for_text(text: str) -> list[str]:
     candidate = str(text or "").strip()
     if not candidate or _looks_like_urlish(candidate):
         return []
-    norm = _normalize_match_token(candidate)
+    norm = _canonical_match_token(candidate)
     if not norm or norm.isdigit() or len(norm) < 2 or norm in _MATCH_SECONDARY_STOPWORDS:
         return []
     return [norm]
 
 
+def _is_matchable_specialist_entity(entity_or_hit: Any) -> bool:
+    entity = _coerce_match_entity(entity_or_hit)
+    role_text = str(entity.get("role") or "").strip()
+    role_lower = role_text.lower()
+    if not role_text or role_text == "-":
+        return False
+    if role_lower.startswith("external source kind:"):
+        return False
+    if "google_sheet" in role_lower and "external source" in role_lower:
+        return False
+    role_parts = [part.strip() for part in re.split(r"[,/|]+", role_lower) if part.strip()]
+    generic_parts = 0
+    for part in role_parts:
+        token = _canonical_match_token(part)
+        if token in _GENERIC_BENCH_BUCKET_MARKERS:
+            generic_parts += 1
+    if len(role_parts) >= 3 and generic_parts >= 2:
+        return False
+    stack_values = _iter_match_texts(entity.get("stack"))
+    if any("ответы на форму" in str(value).lower() for value in stack_values):
+        return False
+    return True
+
+
 def _coerce_match_entity(entity_or_stack: Any) -> dict[str, Any]:
     if isinstance(entity_or_stack, dict):
-        return entity_or_stack
-    return {"stack": entity_or_stack}
+        entity = _sanitize_match_payload(dict(entity_or_stack))
+        if entity.get("canonical_role"):
+            entity["role"] = entity.get("canonical_role")
+        return entity
+    return _sanitize_match_payload({"stack": entity_or_stack})
+
+
+def _looks_specific_match_text(text: str) -> bool:
+    candidate = str(text or "").strip()
+    if not candidate or _looks_like_urlish(candidate):
+        return False
+    if _primary_labels_for_text(candidate):
+        return True
+    if _tooling_labels_for_text(candidate):
+        return True
+    secondary = _secondary_tokens_for_text(candidate)
+    return any(token not in _GENERIC_BENCH_BUCKET_MARKERS for token in secondary)
 
 
 def _build_stack_profile(entity_or_stack: Any, *, entity_kind: str = "GENERIC") -> dict[str, list[str]]:
     entity = _coerce_match_entity(entity_or_stack)
     role_text = str(entity.get("role") or "").strip()
-    # Manual imports and partner sheets often keep detailed technologies in the
-    # raw row text, while the normalized stack only says "Backend" or "Mobile".
     stack_texts = _iter_match_texts(entity.get("stack"))
-    stack_texts.extend(_iter_match_texts(entity.get("description")))
-    stack_texts.extend(_iter_match_texts(entity.get("original_text")))
+    has_specific_stack = any(_looks_specific_match_text(text) for text in stack_texts)
+    if not has_specific_stack:
+        stack_texts.extend(_iter_match_texts(entity.get("description")))
+        stack_texts.extend(_iter_match_texts(entity.get("original_text")))
     stack_texts = _unique_keep_order(stack_texts)
     role_texts = _iter_match_texts(role_text)
     role_profile_hit = detect_primary_catalog_profile(role_text) if role_text else None
@@ -528,7 +923,7 @@ def _build_stack_profile(entity_or_stack: Any, *, entity_kind: str = "GENERIC") 
     if entity_kind == "VACANCY":
         primary = _unique_keep_order(primary)[:1] or _unique_keep_order(primary_from_stack)[:1]
     else:
-        primary = _unique_keep_order(primary + primary_from_stack)
+        primary = _unique_keep_order(primary) or _unique_keep_order(primary_from_stack)
     return {
         "primary": primary,
         "secondary": _unique_keep_order(secondary),
@@ -570,25 +965,29 @@ def _stack_match_details(required_entity: Any, candidate_entity: Any, *, require
     if required_catalog and candidate_catalog:
         overlap = sorted({required_catalog} & {candidate_catalog} - {None})
         return {
-            "passes": bool(required_catalog and candidate_catalog and overlap and (not has_explicit_stack or meaningful_overlap)),
+            "passes": bool(required_catalog and candidate_catalog and overlap),
             "required_profile": required_profile,
             "candidate_profile": candidate_profile,
             "overlap": meaningful_overlap or overlap,
             "required_catalog": required_catalog,
             "candidate_catalog": candidate_catalog,
             "meaningful_overlap": meaningful_overlap,
+            "required_meaningful_count": len(required_meaningful),
+            "candidate_meaningful_count": len(candidate_meaningful),
         }
     required_primary = set(required_profile["primary"])
     candidate_primary = set(candidate_profile["primary"])
     overlap = required_primary & candidate_primary
     return {
-        "passes": bool(required_primary and candidate_primary and overlap and (not has_explicit_stack or meaningful_overlap)),
+        "passes": bool(required_primary and candidate_primary and overlap),
         "required_profile": required_profile,
         "candidate_profile": candidate_profile,
         "overlap": meaningful_overlap or sorted(overlap),
         "required_catalog": None,
         "candidate_catalog": None,
         "meaningful_overlap": meaningful_overlap,
+        "required_meaningful_count": len(required_meaningful),
+        "candidate_meaningful_count": len(candidate_meaningful),
     }
 
 
@@ -625,16 +1024,14 @@ def _grade_match_score(left_grade: Any, right_grade: Any) -> float:
     left = _normalize_grade(left_grade)
     right = _normalize_grade(right_grade)
     if not left:
-        return 0.5
+        return 0.2
     if not right:
-        return 0.0
+        return 0.2
     diff = abs(_GRADE_LEVELS[left] - _GRADE_LEVELS[right])
     if diff == 0:
         return 1.0
     if diff == 1:
-        return 0.6
-    if diff == 2:
-        return 0.25
+        return 0.3
     return 0.0
 
 
@@ -747,14 +1144,99 @@ def _semantic_similarity(hit: dict[str, Any]) -> float:
     return max(0.0, min(1.0, sim))
 
 
-def _final_business_score(*, secondary_score: float, grade_score: float, rate_score: float, location_score: float, semantic_score: float) -> float:
-    score = 0.50
-    score += 0.15 * max(0.0, min(1.0, secondary_score))
-    score += 0.15 * max(0.0, min(1.0, grade_score))
-    score += 0.10 * max(0.0, min(1.0, rate_score))
-    score += 0.05 * max(0.0, min(1.0, location_score))
-    score += 0.05 * max(0.0, min(1.0, semantic_score))
+def _primary_role_score(details: dict[str, Any]) -> float:
+    if details.get("required_catalog") and details.get("candidate_catalog"):
+        return 1.0 if details["required_catalog"] == details["candidate_catalog"] else 0.0
+    required_primary = set(details.get("required_profile", {}).get("primary") or [])
+    candidate_primary = set(details.get("candidate_profile", {}).get("primary") or [])
+    return 0.9 if required_primary and candidate_primary and required_primary.intersection(candidate_primary) else 0.0
+
+
+def _specific_overlap_tokens(details: dict[str, Any]) -> list[str]:
+    overlap = details.get("meaningful_overlap") or []
+    return [
+        token
+        for token in overlap
+        if token not in _NON_SPECIFIC_TECH_TOKENS and token not in _GENERIC_BENCH_BUCKET_MARKERS
+    ]
+
+
+def _stack_coverage_score(details: dict[str, Any]) -> float:
+    overlap_count = len(details.get("meaningful_overlap") or [])
+    required_count = int(details.get("required_meaningful_count") or 0)
+    candidate_count = int(details.get("candidate_meaningful_count") or 0)
+    specific_overlap_count = len(_specific_overlap_tokens(details))
+    if required_count <= 0:
+        return 0.25 if _primary_role_score(details) > 0 else 0.0
+    if specific_overlap_count <= 0:
+        if _primary_role_score(details) >= 0.9 and overlap_count > 0:
+            return 0.18
+        return 0.0
+    coverage = specific_overlap_count / max(1, min(required_count, 4))
+    precision = specific_overlap_count / max(1, min(candidate_count, 6))
+    score = 0.7 * coverage + 0.3 * precision
+    if _primary_role_score(details) >= 0.9:
+        score += 0.08
+    return max(0.0, min(1.0, score))
+
+
+def _passes_stack_specificity(details: dict[str, Any]) -> bool:
+    if not details.get("passes"):
+        return False
+    required_primary = set(details.get("required_profile", {}).get("primary") or [])
+    candidate_primary = set(details.get("candidate_profile", {}).get("primary") or [])
+    if required_primary and not candidate_primary:
+        return False
+    required_count = int(details.get("required_meaningful_count") or 0)
+    overlap_count = len(details.get("meaningful_overlap") or [])
+    specific_overlap_count = len(_specific_overlap_tokens(details))
+    primary_score = _primary_role_score(details)
+    if specific_overlap_count <= 0 and primary_score < 0.9:
+        return False
+    if required_count >= 4 and overlap_count < 2:
+        return False
+    if required_count >= 3 and overlap_count < 1:
+        return False
+    if required_count >= 3 and specific_overlap_count < 2 and primary_score < 0.9:
+        return False
+    if required_count >= 2 and primary_score <= 0.0:
+        return False
+    if primary_score <= 0.0 and specific_overlap_count < 2:
+        return False
+    return True
+
+
+def _final_business_score(
+    *,
+    primary_score: float,
+    stack_score: float,
+    secondary_score: float,
+    grade_score: float,
+    rate_score: float,
+    location_score: float,
+    semantic_score: float,
+) -> float:
+    score = 0.46 * max(0.0, min(1.0, primary_score))
+    score += 0.38 * max(0.0, min(1.0, stack_score))
+    score += 0.06 * max(0.0, min(1.0, secondary_score))
+    score += 0.05 * max(0.0, min(1.0, grade_score))
+    score += 0.03 * max(0.0, min(1.0, rate_score))
+    score += 0.01 * max(0.0, min(1.0, location_score))
+    score += 0.01 * max(0.0, min(1.0, semantic_score))
     return round(max(0.0, min(1.0, score)), 4)
+
+
+def _passes_role_stack_priority(primary_score: float, stack_score: float, secondary_score: float) -> bool:
+    primary = max(0.0, min(1.0, primary_score))
+    stack = max(0.0, min(1.0, stack_score))
+    secondary = max(0.0, min(1.0, secondary_score))
+    if primary >= 0.9 and stack >= 0.15:
+        return True
+    if primary >= 0.75 and stack >= 0.35:
+        return True
+    if primary >= 0.55 and stack >= 0.5:
+        return True
+    return primary >= 0.45 and stack >= 0.65 and secondary >= 0.45
 
 
 def _merge_specialist_hits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -831,7 +1313,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
         )
         with engine.begin() as connection:
             rows = connection.execute(sql, {"own_url": own_url, "limit": local_limit}).mappings().all()
-        return [dict(row) for row in rows]
+        return [_hydrate_match_entity(dict(row), entity_type="specialist") for row in rows]
 
     if query_emb and len(query_emb) == vector_dim and vector_str_fn is not None:
         sql = text(
@@ -878,8 +1360,12 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
         )
         with engine.begin() as connection:
             rows = connection.execute(sql, {"q": vector_str_fn(query_emb), "limit": limit, "own_url": own_url}).mappings().all()
-        return _merge_specialist_hits([dict(row) for row in rows], _search_active_own_bench_specialists(max(limit, 100)))
+        return _merge_specialist_hits(
+            [_hydrate_match_entity(dict(row), entity_type="specialist") for row in rows],
+            _search_active_own_bench_specialists(max(limit, 100)),
+        )
 
+    candidate_limit = max(limit * 50, 1000)
     sql = text(
         """
         SELECT
@@ -917,18 +1403,16 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
         FROM specialists s
         WHERE s.status='active'
           AND (s.expires_at IS NULL OR s.expires_at > NOW())
-          AND (
-            LOWER(s.role) LIKE LOWER(:q)
-            OR LOWER(COALESCE(s.description,'')) LIKE LOWER(:q)
-            OR LOWER(s.original_text) LIKE LOWER(:q)
-          )
         ORDER BY s.updated_at DESC
         LIMIT :limit
         """
     )
     with engine.begin() as connection:
-        rows = connection.execute(sql, {"q": f"%{query_text[:80]}%", "limit": limit, "own_url": own_url}).mappings().all()
-    return _merge_specialist_hits([dict(row) for row in rows], _search_active_own_bench_specialists(max(limit, 100)))
+        rows = connection.execute(sql, {"limit": candidate_limit, "own_url": own_url}).mappings().all()
+    return _merge_specialist_hits(
+        [_hydrate_match_entity(dict(row), entity_type="specialist") for row in rows],
+        _search_active_own_bench_specialists(max(limit, 100)),
+    )
 
 
 def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, limit: int, *, vector_dim: int = 768, vector_str_fn=None) -> list[dict[str, Any]]:
@@ -950,7 +1434,14 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
                 WHERE entity_type='vacancy' AND entity_id=v.id
                 ORDER BY created_at DESC
                 LIMIT 1
-              ) AS source_display
+              ) AS source_display,
+              (
+                SELECT source_meta::text
+                FROM sources
+                WHERE entity_type='vacancy' AND entity_id=v.id
+                ORDER BY created_at DESC
+                LIMIT 1
+              ) AS source_meta
             FROM vacancies v
             WHERE v.status='active'
               AND (v.expires_at IS NULL OR v.expires_at > NOW())
@@ -961,7 +1452,7 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
         )
         with engine.begin() as connection:
             rows = connection.execute(sql, {"q": vector_str_fn(query_emb), "limit": limit}).mappings().all()
-        return [dict(row) for row in rows]
+        return [_hydrate_match_entity(dict(row), entity_type="vacancy") for row in rows]
 
     sql = text(
         """
@@ -980,7 +1471,14 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
             WHERE entity_type='vacancy' AND entity_id=v.id
             ORDER BY created_at DESC
             LIMIT 1
-          ) AS source_display
+          ) AS source_display,
+          (
+            SELECT source_meta::text
+            FROM sources
+            WHERE entity_type='vacancy' AND entity_id=v.id
+            ORDER BY created_at DESC
+            LIMIT 1
+          ) AS source_meta
         FROM vacancies v
         WHERE v.status='active'
           AND (v.expires_at IS NULL OR v.expires_at > NOW())
@@ -995,23 +1493,31 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
     )
     with engine.begin() as connection:
         rows = connection.execute(sql, {"q": f"%{query_text[:80]}%", "limit": limit}).mappings().all()
-    return [dict(row) for row in rows]
+    return [_hydrate_match_entity(dict(row), entity_type="vacancy") for row in rows]
 
 
 def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]]:
+    if not _is_matchable_specialist_entity(hit):
+        return None
     details = _stack_match_details(vacancy, hit, required_kind="VACANCY", candidate_kind="BENCH")
-    if not details["passes"]:
+    if not _passes_stack_specificity(details):
         return None
     if not _work_format_compatible(vacancy, hit):
         return None
     semantic_score = _semantic_similarity(hit)
+    primary_score = _primary_role_score(details)
+    stack_score = _stack_coverage_score(details)
     secondary_score = _secondary_overlap_score(details["required_profile"], details["candidate_profile"])
+    if not _passes_role_stack_priority(primary_score, stack_score, secondary_score):
+        return None
     grade_score = _grade_match_score(_coerce_match_entity(vacancy).get("grade"), hit.get("grade"))
     if grade_score <= 0.0:
         return None
     rate_score = _budget_alignment_score(_rate_anchor(vacancy), _rate_anchor(hit))
     location_score = _location_match_score(_coerce_match_entity(vacancy).get("location"), hit.get("location"))
     final_score = _final_business_score(
+        primary_score=primary_score,
+        stack_score=stack_score,
         secondary_score=secondary_score,
         grade_score=grade_score,
         rate_score=rate_score,
@@ -1022,6 +1528,8 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
     ranked_hit["semantic_sim"] = semantic_score
     ranked_hit["sim"] = final_score
     ranked_hit["score_components"] = {
+        "primary_score": primary_score,
+        "stack_score": stack_score,
         "semantic_score": semantic_score,
         "secondary_score": secondary_score,
         "grade_score": grade_score,
@@ -1033,6 +1541,8 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
     }
     ranked_hit["_match_sort_key"] = (
         final_score,
+        primary_score,
+        stack_score,
         _ascending_rate_tiebreak(hit),
         grade_score,
         rate_score,
@@ -1054,18 +1564,24 @@ def rank_specialist_hits(vacancy: Any, hits: list[dict[str, Any]]) -> tuple[list
 
 def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]]:
     details = _stack_match_details(bench, hit, required_kind="BENCH", candidate_kind="VACANCY")
-    if not details["passes"]:
+    if not _passes_stack_specificity(details):
         return None
     if not _work_format_compatible(bench, hit):
         return None
     semantic_score = _semantic_similarity(hit)
+    primary_score = _primary_role_score(details)
+    stack_score = _stack_coverage_score(details)
     secondary_score = _secondary_overlap_score(details["required_profile"], details["candidate_profile"])
+    if not _passes_role_stack_priority(primary_score, stack_score, secondary_score):
+        return None
     grade_score = _grade_match_score(_coerce_match_entity(bench).get("grade"), hit.get("grade"))
     if grade_score <= 0.0:
         return None
     rate_score = _budget_alignment_score(_rate_anchor(hit), _rate_anchor(bench))
     location_score = _location_match_score(_coerce_match_entity(bench).get("location"), hit.get("location"))
     final_score = _final_business_score(
+        primary_score=primary_score,
+        stack_score=stack_score,
         secondary_score=secondary_score,
         grade_score=grade_score,
         rate_score=rate_score,
@@ -1076,6 +1592,8 @@ def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]
     ranked_hit["semantic_sim"] = semantic_score
     ranked_hit["sim"] = final_score
     ranked_hit["score_components"] = {
+        "primary_score": primary_score,
+        "stack_score": stack_score,
         "semantic_score": semantic_score,
         "secondary_score": secondary_score,
         "grade_score": grade_score,
@@ -1085,7 +1603,7 @@ def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]
         "stack_overlap": details["overlap"],
         "catalog_profile": details["overlap"][0] if details["overlap"] else None,
     }
-    ranked_hit["_match_sort_key"] = (final_score, grade_score, rate_score, location_score, secondary_score, semantic_score)
+    ranked_hit["_match_sort_key"] = (final_score, primary_score, stack_score, grade_score, rate_score, location_score, secondary_score, semantic_score)
     return ranked_hit
 
 
@@ -1138,7 +1656,12 @@ def upsert_matches_reverse(engine, specialist_id: str, vacancy_hits: list[dict[s
 
 
 def _revalidate_recent_match(item: dict[str, Any]) -> Optional[dict[str, Any]]:
-    vacancy_entity = {
+    vacancy_status = str(item.get("vacancy_status") or "active").strip().lower()
+    specialist_status = str(item.get("specialist_status") or "active").strip().lower()
+    if vacancy_status != "active" or specialist_status != "active":
+        return None
+
+    vacancy_entity = _hydrate_match_entity({
         "role": item.get("vacancy_role"),
         "company": item.get("vacancy_company"),
         "stack": item.get("vacancy_stack"),
@@ -1149,8 +1672,10 @@ def _revalidate_recent_match(item: dict[str, Any]) -> Optional[dict[str, Any]]:
         "location": item.get("vacancy_location"),
         "description": item.get("vacancy_description"),
         "original_text": item.get("vacancy_original_text"),
-    }
-    specialist_hit = {
+        "source_meta": item.get("vacancy_source_meta"),
+        "source_display": item.get("vacancy_source_display"),
+    }, entity_type="vacancy")
+    specialist_hit = _hydrate_match_entity({
         "id": item.get("specialist_id"),
         "role": item.get("specialist_role"),
         "stack": item.get("specialist_stack"),
@@ -1166,12 +1691,53 @@ def _revalidate_recent_match(item: dict[str, Any]) -> Optional[dict[str, Any]]:
         "is_own_bench_source": item.get("is_own_bench_source"),
         "semantic_sim": item.get("similarity_score"),
         "sim": item.get("similarity_score"),
-    }
+        "source_meta": item.get("specialist_source_meta"),
+    }, entity_type="specialist")
     ranked = rank_specialist_hit(vacancy_entity, specialist_hit)
     if not ranked:
-        return None
+        details = _stack_match_details(vacancy_entity, specialist_hit, required_kind="VACANCY", candidate_kind="BENCH")
+        raw_score = float(item.get("similarity_score") or 0.0)
+        required_primary = set(details.get("required_profile", {}).get("primary") or [])
+        candidate_primary = set(details.get("candidate_profile", {}).get("primary") or [])
+        has_primary_overlap = bool(required_primary & candidate_primary)
+        meaningful_overlap = details.get("meaningful_overlap") or []
+        has_meaningful_overlap = len(meaningful_overlap) >= 2
+        has_vacancy_hint = bool(
+            vacancy_entity.get("role")
+            or vacancy_entity.get("stack")
+            or vacancy_entity.get("description")
+            or vacancy_entity.get("original_text")
+        )
+        has_specialist_hint = bool(
+            specialist_hit.get("role")
+            or specialist_hit.get("stack")
+            or specialist_hit.get("description")
+            or specialist_hit.get("original_text")
+        )
+        fallback_threshold = 0.68
+        if not (
+            raw_score >= fallback_threshold
+            and has_vacancy_hint
+            and has_specialist_hint
+            and (has_primary_overlap or has_meaningful_overlap)
+        ):
+            return None
+        ranked = dict(specialist_hit)
+        ranked["sim"] = raw_score
     validated = dict(item)
     validated["similarity_score"] = float(ranked.get("sim") or 0.0)
+    validated["vacancy_role"] = vacancy_entity.get("role")
+    validated["vacancy_stack"] = vacancy_entity.get("stack")
+    validated["vacancy_grade"] = vacancy_entity.get("grade")
+    validated["vacancy_location"] = vacancy_entity.get("location")
+    validated["vacancy_description"] = vacancy_entity.get("description")
+    validated["specialist_role"] = specialist_hit.get("role")
+    validated["specialist_stack"] = specialist_hit.get("stack")
+    validated["specialist_grade"] = specialist_hit.get("grade")
+    validated["specialist_location"] = specialist_hit.get("location")
+    validated["specialist_description"] = specialist_hit.get("description")
+    validated["specialist_source_display"] = specialist_hit.get("source_display")
+    validated["specialist_source_meta"] = specialist_hit.get("source_meta")
     return validated
 
 
@@ -1189,6 +1755,7 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
           v.company AS vacancy_company,
           v.stack::text AS vacancy_stack,
           v.grade AS vacancy_grade,
+          v.status AS vacancy_status,
           v.rate_min AS vacancy_rate_min,
           v.rate_max AS vacancy_rate_max,
           v.currency AS vacancy_currency,
@@ -1202,9 +1769,24 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
             ORDER BY src.created_at DESC
             LIMIT 1
           ) AS vacancy_source_url,
+          (
+            SELECT src.source_meta::text
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS vacancy_source_meta,
+          (
+            SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS vacancy_source_display,
           s.role AS specialist_role,
           s.stack::text AS specialist_stack,
           s.grade AS specialist_grade,
+          s.status AS specialist_status,
           s.rate_min AS specialist_rate_min,
           s.rate_max AS specialist_rate_max,
           s.currency AS specialist_currency,
@@ -1242,7 +1824,7 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
         FROM matches m
         LEFT JOIN vacancies v ON v.id = m.vacancy_id
         LEFT JOIN specialists s ON s.id = m.specialist_id
-        ORDER BY m.created_at DESC, m.rank ASC
+        ORDER BY m.similarity_score DESC, m.created_at DESC, m.rank ASC
         LIMIT :raw_limit
         """
     )
@@ -1251,10 +1833,60 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
     items = [dict(row) for row in rows]
     filtered: list[dict[str, Any]] = []
     for item in items:
-        validated = _revalidate_recent_match(item)
-        if not validated:
+        if str(item.get("vacancy_status") or "active").strip().lower() != "active":
             continue
-        filtered.append(_sanitize_match_payload(validated))
+        if str(item.get("specialist_status") or "active").strip().lower() != "active":
+            continue
+        vacancy_entity = _hydrate_match_entity(
+            {
+                "role": item.get("vacancy_role"),
+                "company": item.get("vacancy_company"),
+                "stack": item.get("vacancy_stack"),
+                "grade": item.get("vacancy_grade"),
+                "rate_min": item.get("vacancy_rate_min"),
+                "rate_max": item.get("vacancy_rate_max"),
+                "currency": item.get("vacancy_currency"),
+                "location": item.get("vacancy_location"),
+                "description": item.get("vacancy_description"),
+                "original_text": item.get("vacancy_original_text"),
+                "source_meta": item.get("vacancy_source_meta"),
+                "source_display": item.get("vacancy_source_display"),
+            },
+            entity_type="vacancy",
+        )
+        specialist_entity = _hydrate_match_entity(
+            {
+                "id": item.get("specialist_id"),
+                "role": item.get("specialist_role"),
+                "stack": item.get("specialist_stack"),
+                "grade": item.get("specialist_grade"),
+                "rate_min": item.get("specialist_rate_min"),
+                "rate_max": item.get("specialist_rate_max"),
+                "currency": item.get("specialist_currency"),
+                "location": item.get("specialist_location"),
+                "description": item.get("specialist_description"),
+                "original_text": item.get("specialist_original_text"),
+                "source_display": item.get("specialist_source_display"),
+                "source_meta": item.get("specialist_source_meta"),
+                "is_internal": item.get("is_internal"),
+                "is_own_bench_source": item.get("is_own_bench_source"),
+            },
+            entity_type="specialist",
+        )
+        hydrated = dict(item)
+        hydrated["vacancy_role"] = vacancy_entity.get("role")
+        hydrated["vacancy_stack"] = vacancy_entity.get("stack")
+        hydrated["vacancy_grade"] = vacancy_entity.get("grade")
+        hydrated["vacancy_location"] = vacancy_entity.get("location")
+        hydrated["vacancy_description"] = vacancy_entity.get("description")
+        hydrated["specialist_role"] = specialist_entity.get("role")
+        hydrated["specialist_stack"] = specialist_entity.get("stack")
+        hydrated["specialist_grade"] = specialist_entity.get("grade")
+        hydrated["specialist_location"] = specialist_entity.get("location")
+        hydrated["specialist_description"] = specialist_entity.get("description")
+        hydrated["specialist_source_display"] = specialist_entity.get("source_display")
+        hydrated["specialist_source_meta"] = specialist_entity.get("source_meta")
+        filtered.append(_sanitize_match_payload(hydrated))
         if len(filtered) >= limit:
             break
     if not source_fetcher:
@@ -1312,7 +1944,7 @@ def list_active_specialists_for_matching(engine, *, own_bench_url: Optional[str]
     )
     with engine.begin() as connection:
         rows = connection.execute(sql, {"own_url": own_url}).mappings().all()
-    return [dict(row) for row in rows]
+    return [_hydrate_match_entity(dict(row), entity_type="specialist") for row in rows]
 
 
 def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
@@ -1334,7 +1966,14 @@ def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
             WHERE src.entity_type='vacancy' AND src.entity_id=v.id
             ORDER BY src.created_at DESC
             LIMIT 1
-          ) AS source_display
+          ) AS source_display,
+          (
+            SELECT src.source_meta::text
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_meta
         FROM vacancies v
         WHERE v.status='active'
           AND (v.expires_at IS NULL OR v.expires_at > NOW())
@@ -1343,7 +1982,7 @@ def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
     )
     with engine.begin() as connection:
         rows = connection.execute(sql).mappings().all()
-    return [dict(row) for row in rows]
+    return [_hydrate_match_entity(dict(row), entity_type="vacancy") for row in rows]
 
 
 def build_manual_query_entity(text_value: str, *, mode: str, rate_value: int | None = None) -> tuple[dict[str, Any], dict[str, Any] | None]:

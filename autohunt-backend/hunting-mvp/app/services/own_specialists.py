@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -183,6 +184,7 @@ def _extract_registry_specialist_name(raw_text: str) -> str:
         "specialist",
         "resource name",
         "consultant",
+        "column 1",
     )
     for line in (raw_text or "").splitlines():
         if ":" not in line:
@@ -608,14 +610,20 @@ async def sync_own_specialists_registry(
         try:
             normalized = normalize_short_bench_line(raw_text)
             pre = preprocess_for_llm(normalized, kind="BENCH")
-            raw = await ollama.chat(SPECIALIST_EXTRACTION_PROMPT_V2, pre.text, num_predict=1200)
-            data = _safe_json_loads(raw)
-            items = (data or {}).get("items", [])
-            specialist = items[0] if items else build_fallback_specialist_item(pre)
+            if str(os.getenv("OWN_BENCH_FAST_PARSE", "")).strip().lower() in ("1", "true", "yes", "on"):
+                specialist = build_fallback_specialist_item(pre)
+            else:
+                raw = await ollama.chat(SPECIALIST_EXTRACTION_PROMPT_V2, pre.text, num_predict=1200)
+                data = _safe_json_loads(raw)
+                items = (data or {}).get("items", [])
+                specialist = items[0] if items else build_fallback_specialist_item(pre)
             specialist["is_available"] = resolve_specialist_is_available(specialist, raw_text)
             identity_key = _build_registry_identity_key(source_url, raw_text, specialist, locator)
             status = "active" if bool(specialist.get("is_available", True)) else "hired"
-            emb = ollama.embed(build_search_text(specialist))
+            if str(os.getenv("SKIP_EMBEDDINGS", "")).strip().lower() in ("1", "true", "yes", "on"):
+                emb = []
+            else:
+                emb = ollama.embed(build_search_text(specialist))
             previous_binding = existing_by_registry_key.get(registry_key) or existing_by_identity_key.get(identity_key)
             specialist_id = _upsert_internal_specialist(
                 engine,
@@ -651,7 +659,12 @@ async def sync_own_specialists_registry(
                 locator=locator,
                 raw_text=raw_text,
                 source_meta=_build_registry_source_meta(
-                    {"registry_key": registry_key, "identity_key": identity_key, "locator": locator},
+                    {
+                        **(getattr(item, "metadata", {}) or {}),
+                        "registry_key": registry_key,
+                        "identity_key": identity_key,
+                        "locator": locator,
+                    },
                     source_url=source_url,
                     locator=locator,
                     specialist_name=_resolve_registry_specialist_name(raw_text, specialist),

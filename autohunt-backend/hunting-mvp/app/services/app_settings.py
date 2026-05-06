@@ -17,6 +17,7 @@ DIGEST_SCHEDULE_HOUR_KEY = "digest_schedule_hour"
 DIGEST_SCHEDULE_MINUTE_KEY = "digest_schedule_minute"
 DIGEST_JOB_ENABLED_KEY = "digest_job_enabled"
 DIGEST_DELIVERY_ENABLED_KEY = "digest_delivery_enabled"
+ROLE_DICTIONARY_KEY = "role_dictionary"
 
 
 def ensure_app_settings_table(engine) -> None:

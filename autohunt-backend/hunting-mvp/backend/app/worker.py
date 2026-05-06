@@ -5,6 +5,9 @@ import os
 import socket
 import uuid
 
+from dotenv import load_dotenv
+
+from app.config import resolve_env_path
 from app.use_cases.jobs import ensure_jobs_table, worker_loop
 from backend.app.api.deps import get_ollama_client, get_repo, get_source_fetcher
 from backend.app.db.session import get_engine
@@ -15,6 +18,9 @@ def setup_logging() -> None:
 
 
 def main() -> None:
+    env_path = resolve_env_path()
+    if env_path is not None:
+        load_dotenv(env_path, override=False)
     setup_logging()
     engine = get_engine()
     ensure_jobs_table(engine)

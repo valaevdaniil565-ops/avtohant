@@ -65,24 +65,28 @@ def build_fallback_vacancy_item(pre: PreprocessResult) -> dict:
     Минимальная вакансия, если LLM вернул items=[] (и мы форсили VACANCY).
     Ничего не выдумываем: роль/grade/stack по эвристикам, description — кусок текста.
     """
-    role = (pre.hints.get("role") or "Unknown") if isinstance(pre.hints.get("role"), str) else "Unknown"
-    grade = pre.hints.get("grade") if isinstance(pre.hints.get("grade"), str) else None
-    stack = pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else []
+    role = _extract_role(pre.text) or ((pre.hints.get("role") or "Unknown") if isinstance(pre.hints.get("role"), str) else "Unknown")
+    grade = _extract_grade(pre.text) or (pre.hints.get("grade") if isinstance(pre.hints.get("grade"), str) else None)
+    stack = _extract_stack(pre.text) or (pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else [])
+    rate_min, rate_max, currency = _extract_rate(pre.text)
+    location = _extract_location(pre.text)
+    work_format = _extract_work_format(pre.text)
+    company = _extract_company(pre.text)
     return {
         "role": role,
         "stack": stack,
         "grade": grade,
         "experience_years_min": None,
         "experience_years_max": None,
-        "rate_min": None,
-        "rate_max": None,
-        "currency": None,
+        "rate_min": rate_min,
+        "rate_max": rate_max,
+        "currency": currency,
         "rate_period": None,
         "rate_is_net": None,
-        "company": None,
-        "client": None,
-        "location": None,
-        "work_format": None,
+        "company": company,
+        "client": company,
+        "location": location,
+        "work_format": work_format,
         "employment_type": None,
         "timezone": None,
         "start_date": None,
@@ -100,22 +104,25 @@ def build_fallback_vacancy_item(pre: PreprocessResult) -> dict:
 
 
 def build_fallback_specialist_item(pre: PreprocessResult) -> dict:
-    role = (pre.hints.get("role") or "Unknown") if isinstance(pre.hints.get("role"), str) else "Unknown"
-    grade = pre.hints.get("grade") if isinstance(pre.hints.get("grade"), str) else None
-    stack = pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else []
+    role = _extract_role(pre.text) or ((pre.hints.get("role") or "Unknown") if isinstance(pre.hints.get("role"), str) else "Unknown")
+    grade = _extract_grade(pre.text) or (pre.hints.get("grade") if isinstance(pre.hints.get("grade"), str) else None)
+    stack = _extract_stack(pre.text) or (pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else [])
+    rate_min, rate_max, currency = _extract_rate(pre.text)
+    location = _extract_location(pre.text)
+    work_format = _extract_work_format(pre.text)
     return {
         "role": role,
         "stack": stack,
         "grade": grade,
         "experience_years_min": None,
         "experience_years_max": None,
-        "rate_min": None,
-        "rate_max": None,
-        "currency": None,
+        "rate_min": rate_min,
+        "rate_max": rate_max,
+        "currency": currency,
         "rate_period": None,
         "rate_is_net": None,
-        "location": None,
-        "work_format": None,
+        "location": location,
+        "work_format": work_format,
         "timezone": None,
         "availability_weeks": None,
         "is_available": True,
@@ -219,6 +226,160 @@ def _extract_urls(t: str) -> List[str]:
     return sorted(urls)
 
 
+def _strip_value_tail(value: str) -> str:
+    value = re.split(r"\s{2,}|\s*[;|]\s*", value or "", maxsplit=1)[0]
+    return value.strip(" \t\r\n-:;,.")
+
+
+def _extract_labeled_value(t: str, labels: tuple[str, ...], *, max_len: int = 120) -> Optional[str]:
+    label_re = "|".join(re.escape(label) for label in labels)
+    pattern = re.compile(rf"(?im)^\s*(?:{label_re})\s*[:\-–—]\s*(.+)$")
+    for match in pattern.finditer(t or ""):
+        value = _strip_value_tail(match.group(1))
+        if value:
+            return value[:max_len].strip()
+    inline = re.compile(rf"(?i)\b(?:{label_re})\s*[:\-–—]\s*([^\n\r;|]{{2,{max_len}}})")
+    match = inline.search(t or "")
+    if match:
+        value = _strip_value_tail(match.group(1))
+        if value:
+            return value[:max_len].strip()
+    return None
+
+
+def _normalize_money_number(value: str) -> Optional[int]:
+    digits = re.sub(r"[^\d]", "", value or "")
+    if not digits:
+        return None
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def _extract_rate(t: str) -> tuple[Optional[int], Optional[int], Optional[str]]:
+    text = t or ""
+    currency = None
+    low = text.lower()
+    if "$" in text or "usd" in low or "доллар" in low:
+        currency = "USD"
+    elif "€" in text or "eur" in low or "евро" in low:
+        currency = "EUR"
+    elif "₽" in text or "руб" in low or "rub" in low:
+        currency = "RUB"
+
+    rate_line = _extract_labeled_value(
+        text,
+        ("ставка", "рейт", "rate", "salary", "зарплата", "зп", "бюджет", "вилка"),
+        max_len=160,
+    )
+    haystack = rate_line or text
+    number_re = r"\d[\d\s]{1,12}(?:[.,]\d+)?"
+
+    range_match = re.search(rf"({number_re})\s*(?:-|–|—|до)\s*({number_re})", haystack, flags=re.IGNORECASE)
+    if range_match:
+        left = _normalize_money_number(range_match.group(1))
+        right = _normalize_money_number(range_match.group(2))
+        if left and right and 100 <= left <= 10_000_000 and 100 <= right <= 10_000_000:
+            return min(left, right), max(left, right), currency or "RUB"
+
+    upto_match = re.search(rf"\bдо\s*({number_re})", haystack, flags=re.IGNORECASE)
+    if upto_match:
+        value = _normalize_money_number(upto_match.group(1))
+        if value and 100 <= value <= 10_000_000:
+            return None, value, currency or "RUB"
+
+    from_match = re.search(rf"\bот\s*({number_re})", haystack, flags=re.IGNORECASE)
+    if from_match:
+        value = _normalize_money_number(from_match.group(1))
+        if value and 100 <= value <= 10_000_000:
+            return value, None, currency or "RUB"
+
+    if rate_line:
+        values = [_normalize_money_number(item) for item in re.findall(number_re, rate_line)]
+        values = [item for item in values if item and 100 <= item <= 10_000_000]
+        if len(values) >= 2:
+            return min(values[:2]), max(values[:2]), currency or "RUB"
+        if len(values) == 1:
+            return values[0], values[0], currency or "RUB"
+
+    return None, None, currency
+
+
+def _extract_role(t: str) -> Optional[str]:
+    role = _extract_labeled_value(
+        t,
+        ("роль", "позиция", "должность", "вакансия", "специализация", "role", "position"),
+        max_len=120,
+    )
+    if role and not re.search(r"(?i)^entity type hint", role):
+        return role
+    return None
+
+
+def _extract_grade(t: str) -> Optional[str]:
+    grade = _extract_labeled_value(t, ("грейд", "уровень", "grade", "level"), max_len=60)
+    return _normalize_grade(grade) if grade else None
+
+
+def _extract_stack(t: str) -> List[str]:
+    stack = _extract_labeled_value(
+        t,
+        ("стек", "технологии", "технология", "skills", "stack", "tech stack"),
+        max_len=300,
+    )
+    if not stack:
+        return []
+    parts = re.split(r"[,;/|]+|\s+\+\s+", stack)
+    out: List[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        item = part.strip(" \t\r\n-")
+        if not item:
+            continue
+        key = item.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item[:80])
+    return out[:25]
+
+
+def _extract_location(t: str) -> Optional[str]:
+    explicit = _extract_labeled_value(
+        t,
+        ("локация", "город", "location", "гео", "регион"),
+        max_len=120,
+    )
+    if explicit:
+        return explicit
+    if re.search(r"(?i)\b(remote|удален|удалён|удаленно|удалённо|удал)\b", t or ""):
+        return "Удаленно"
+    return None
+
+
+def _extract_work_format(t: str) -> Optional[str]:
+    low = (t or "").lower()
+    explicit = _extract_labeled_value(t, ("формат", "work format", "режим"), max_len=80)
+    if explicit:
+        return explicit
+    if re.search(r"\b(remote|удален|удалён|удаленно|удалённо|удал)\b", low):
+        return "remote"
+    if "гибрид" in low or "hybrid" in low:
+        return "hybrid"
+    if "офис" in low or "office" in low:
+        return "office"
+    return None
+
+
+def _extract_company(t: str) -> Optional[str]:
+    return _extract_labeled_value(
+        t,
+        ("компания", "клиент", "заказчик", "проект", "company", "client"),
+        max_len=120,
+    )
+
+
 def _looks_like_batch(t: str) -> bool:
     """
     Эвристика: сообщение похоже на "пачку" (несколько бенчей или несколько вакансий).
@@ -318,6 +479,8 @@ def _guess_role(t: str) -> Optional[str]:
 
     for ln in lines[:6]:
         first = ln.strip()
+        if re.search(r"(?i)^entity type hint\s*:", first):
+            continue
 
         # убрать лидирующие маркеры карточек: "= ", "~ ", "- ", "— ", "• ", "* "
         first = re.sub(r"^[=\~\-\—\•\*]+\s*", "", first)
@@ -329,6 +492,12 @@ def _guess_role(t: str) -> Optional[str]:
             first,
             flags=re.IGNORECASE,
         )
+        first = re.sub(r"(?i)\b(id|ид)\s*[:#]?\s*\d+\b", "", first).strip()
+        first = re.split(
+            r"(?i)\s+(?:ставка|рейт|rate|локация|формат|грейд|уровень|опыт|город)\s*[:\-–—]",
+            first,
+            maxsplit=1,
+        )[0].strip()
 
         first = first[:120].strip()
         if len(first) >= 3:

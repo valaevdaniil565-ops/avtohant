@@ -317,6 +317,8 @@ _REMOTE_LOCATION_TOKENS = {"remote", "удаленка", "удаленно", "у
 def setup_logging():
     level = os.getenv("LOG_LEVEL", "INFO").upper()
     logging.basicConfig(level=level, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def parse_ids(s: str) -> set[int]:
@@ -3662,10 +3664,13 @@ async def _daily_digest_scheduler(app: Application) -> None:
 
 
 async def on_startup(app: Application) -> None:
-    app.bot_data["own_registry_sync_task"] = asyncio.create_task(
-        _run_own_registry_sync_safe(app, reason="startup"),
-        name="own_registry_startup_sync",
-    )
+    if os.getenv("OWN_BENCH_AUTOSYNC_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on"):
+        app.bot_data["own_registry_sync_task"] = asyncio.create_task(
+            _run_own_registry_sync_safe(app, reason="startup"),
+            name="own_registry_startup_sync",
+        )
+    else:
+        log.info("Own specialists startup sync disabled by OWN_BENCH_AUTOSYNC_ENABLED.")
     if app.job_queue is None:
         task = asyncio.create_task(_daily_digest_scheduler(app), name="daily_digest_builtin_scheduler")
         app.bot_data["daily_digest_task"] = task
@@ -3782,7 +3787,17 @@ def build_app() -> Application:
         notify_trigger_chat_ids = {notify_trigger_chat_id}
     digest_chat_ids = parse_ids(os.getenv("DIGEST_CHAT_IDS", "")) or set(allowed_ids)
 
-    app = ApplicationBuilder().token(token).post_init(on_startup).post_shutdown(on_shutdown).build()
+    app = (
+        ApplicationBuilder()
+        .token(token)
+        .connect_timeout(30)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(30)
+        .post_init(on_startup)
+        .post_shutdown(on_shutdown)
+        .build()
+    )
     app.bot_data["allowed_ids"] = allowed_ids
     app.bot_data["engine"] = engine
     app.bot_data["ollama"] = oll

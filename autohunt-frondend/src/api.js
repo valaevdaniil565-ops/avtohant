@@ -1,6 +1,8 @@
 ﻿import { benchItems, inboxItems, logs, matches, vacancies } from "./data";
 
 const DEV_DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
+const DEV_FALLBACK_API_BASE_URLS = ["http://127.0.0.1:8000", "http://127.0.0.1:8001"];
+const EMPTY_INFO_TEXT = "нет информации в посте";
 
 function resolveApiBaseUrl() {
   const explicitBaseUrl = String(import.meta.env.VITE_API_BASE_URL ?? "").trim();
@@ -25,8 +27,8 @@ export function getApiBaseUrl() {
   return API_BASE_URL;
 }
 
-function buildUrl(path, params) {
-  const base = path.startsWith("http") ? path : `${API_BASE_URL}${path}`;
+function buildUrl(path, params, baseUrl = API_BASE_URL) {
+  const base = path.startsWith("http") ? path : `${baseUrl}${path}`;
   const url = new URL(base, window.location.origin);
 
   if (params) {
@@ -49,29 +51,42 @@ function buildUrl(path, params) {
 
 async function request(path, options = {}) {
   const { params, ...fetchOptions } = options;
-  const response = await fetch(buildUrl(path, params), {
-    headers: {
-      Accept: "application/json",
-      ...fetchOptions.headers
-    },
-    ...fetchOptions
-  });
+  const candidateBaseUrls = path.startsWith("http")
+    ? [""]
+    : Array.from(new Set([API_BASE_URL, ...DEV_FALLBACK_API_BASE_URLS].filter(Boolean)));
+  let lastError = null;
 
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || `Request failed with status ${response.status}`);
+  for (const candidateBaseUrl of candidateBaseUrls) {
+    try {
+      const response = await fetch(buildUrl(path, params, candidateBaseUrl || API_BASE_URL), {
+        headers: {
+          Accept: "application/json",
+          ...fetchOptions.headers
+        },
+        ...fetchOptions
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || `Request failed with status ${response.status}`);
+      }
+
+      if (response.status === 204) {
+        return null;
+      }
+
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!contentType.includes("application/json")) {
+        return null;
+      }
+
+      return response.json();
+    } catch (error) {
+      lastError = error;
+    }
   }
 
-  if (response.status === 204) {
-    return null;
-  }
-
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json")) {
-    return null;
-  }
-
-  return response.json();
+  throw lastError ?? new Error("Request failed");
 }
 
 function extractItems(payload) {
@@ -92,6 +107,19 @@ function extractItems(payload) {
   }
 
   return [];
+}
+
+function normalizeListPayload(payload) {
+  const items = extractItems(payload);
+  const total = Number(payload?.total);
+  const limit = Number(payload?.limit);
+  const offset = Number(payload?.offset);
+  return {
+    items,
+    total: Number.isFinite(total) ? total : items.length,
+    limit: Number.isFinite(limit) ? limit : items.length,
+    offset: Number.isFinite(offset) ? offset : 0
+  };
 }
 
 function repairMojibake(value) {
@@ -171,16 +199,42 @@ function toArray(value) {
   return [];
 }
 
-function toDisplayDate(value) {
-  if (!value) {
-    return "—";
+function parseObjectLike(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value;
   }
 
-  return toReadableText(value) || "—";
+  const raw = String(value ?? "").trim();
+  if (!raw) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function toDisplayDate(value) {
+  if (!value) {
+    return EMPTY_INFO_TEXT;
+  }
+
+  return toReadableText(value) || EMPTY_INFO_TEXT;
 }
 
 function extractUrls(value) {
   return Array.from(String(value ?? "").matchAll(/https?:\/\/\S+/gi)).map((match) => match[0]);
+}
+
+function isSpreadsheetUrl(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  return normalized.includes("docs.google.com/spreadsheets/")
+    || normalized.includes("disk.yandex.ru/i/")
+    || normalized.includes("disk.360.yandex.ru/i/")
+    || normalized.includes("/edit?gid=");
 }
 
 function isTelegramUrl(value) {
@@ -197,6 +251,47 @@ function pickActualSpecialistUrl(...values) {
     .map((value) => String(value ?? "").trim())
     .find((value) => value && /^https?:\/\//i.test(value) && !isTelegramUrl(value));
   return explicit ?? "";
+}
+
+function extractResumeUrlFromText(value) {
+  const text = repairMojibake(value);
+  if (!text) {
+    return "";
+  }
+
+  const labeledMatch = text.match(/(?:Резюме|Resume|CV)\s*:\s*(https?:\/\/\S+)/i);
+  if (labeledMatch?.[1]) {
+    return labeledMatch[1].trim();
+  }
+
+  const urls = extractUrls(text).filter((url) => !isTelegramUrl(url));
+  return urls[0] ?? "";
+}
+
+function pickResumeUrl(...values) {
+  const urls = values.flatMap((value) => extractUrls(value));
+  const resumeUrl = urls.find((url) => !isTelegramUrl(url) && !isSpreadsheetUrl(url));
+  if (resumeUrl) {
+    return resumeUrl;
+  }
+
+  const explicit = values
+    .map((value) => String(value ?? "").trim())
+    .find((value) => value && /^https?:\/\//i.test(value) && !isTelegramUrl(value) && !isSpreadsheetUrl(value));
+
+  return explicit ?? "";
+}
+
+function extractSpecialistCvUrl(sourceMeta, ...fallbackValues) {
+  const meta = parseObjectLike(sourceMeta);
+  return pickResumeUrl(
+    meta?.structured_fields?.resume_url,
+    meta?.row_map?.resume_url,
+    meta?.resume_url,
+    extractResumeUrlFromText(meta?.description),
+    extractResumeUrlFromText(meta?.normalized_text),
+    ...fallbackValues
+  );
 }
 
 function attachMetadata(row, item) {
@@ -233,11 +328,11 @@ function formatMoneyRange(min, max, currency = "RUB") {
 function firstNonEmptyString(...values) {
   for (const value of values) {
     const text = toReadableText(value);
-    if (text) {
+    if (text && text !== "—") {
       return text;
     }
   }
-  return "";
+  return EMPTY_INFO_TEXT;
 }
 
 function deriveVacancyOwner(item) {
@@ -261,12 +356,14 @@ function deriveSpecialistName(item) {
     item.source_meta?.structured_fields?.name,
     item.source_meta?.row_map?.name,
     item.source_meta?.source_person_name,
+    extractLabeledValue(item.description, ["Column 1", "Имя", "Name"]),
     "—"
   );
 }
 
 function deriveSpecialistRole(item) {
   return firstNonEmptyString(
+    item.canonical_role,
     item.role,
     item.title,
     item.source_meta?.structured_fields?.role,
@@ -373,9 +470,10 @@ function extractSourceIndex(sourceMeta, sourceDisplay) {
 }
 
 function buildCandidateReference(item, candidateName, candidateLocation) {
-  const sourceMeta = item.specialist_source_meta && typeof item.specialist_source_meta === "object" ? item.specialist_source_meta : {};
-  const metaSheet = firstNonEmptyString(sourceMeta.sheet_name, sourceMeta.table_name);
+  const sourceMeta = parseObjectLike(item.specialist_source_meta);
+  const metaSheet = toReadableText(sourceMeta.sheet_name) || toReadableText(sourceMeta.table_name);
   const metaRow = Number(sourceMeta.external_row_index ?? sourceMeta.row_index ?? 0);
+  const sourceIndex = extractSourceIndex(sourceMeta, sourceMeta.source_display);
   const liveName = firstNonEmptyString(
     item.specialist_live_name,
     sourceMeta.source_person_name,
@@ -417,6 +515,8 @@ function buildCandidateReference(item, candidateName, candidateLocation) {
     }
     if (Number.isFinite(metaRow) && metaRow > 0) {
       referenceParts.push(`Строка: ${metaRow}`);
+    } else if (sourceIndex) {
+      referenceParts.push(`Строка: ${sourceIndex}`);
     }
   }
 
@@ -439,6 +539,81 @@ function formatLiveBenchReference(item) {
   return parts.join(" · ");
 }
 
+function extractSourceDisplayField(sourceDisplay, labels) {
+  const text = repairMojibake(sourceDisplay);
+  if (!text) {
+    return "";
+  }
+
+  for (const label of labels) {
+    const pattern = new RegExp(`${label}\\s*:\\s*([^;\\n]+)`, "i");
+    const match = text.match(pattern);
+    if (match?.[1]) {
+      const value = toReadableText(match[1]);
+      if (value) {
+        return value;
+      }
+    }
+  }
+
+  return "";
+}
+
+function deriveBenchOriginLabel(item, sourceMeta, sourceDisplay) {
+  if (item?.is_internal || item?.specialist?.is_internal) {
+    return "Наш бенч";
+  }
+
+  const explicit = firstNonEmptyString(
+    sourceMeta?.partner_name,
+    sourceMeta?.partner,
+    sourceMeta?.company_name,
+    sourceMeta?.company,
+    extractSourceDisplayField(sourceDisplay, ["Партнер", "Партнёр", "Компания", "Источник", "Менеджер"])
+  );
+  if (explicit && !/^web_api$/i.test(explicit)) {
+    return explicit;
+  }
+
+  const externalUrl = firstNonEmptyString(sourceMeta?.external_url, sourceMeta?.source_url);
+  if (/docs\.google\.com\/spreadsheets/i.test(externalUrl)) {
+    return "Партнёрский Google Sheet";
+  }
+  if (/yandex\.(ru|com)/i.test(externalUrl)) {
+    return "Партнёрский Yandex Disk";
+  }
+
+  return "Партнёрский бенч";
+}
+
+function buildSpecialistTableReference(item) {
+  const sourceMeta = item?.source_meta && typeof item.source_meta === "object" ? item.source_meta : {};
+  const sheet = firstNonEmptyString(
+    sourceMeta.sheet_name,
+    sourceMeta.table_name,
+    extractSourceDisplayField(item?.source_display, ["Лист", "Sheet", "Таблица", "Table"])
+  );
+  const rowCandidates = [
+    sourceMeta.external_row_index,
+    sourceMeta.row_index,
+    sourceMeta.source_index,
+    extractSourceDisplayField(item?.source_display, ["Строка", "Row", "Индекс", "Index"])
+  ];
+  const rowValue = rowCandidates
+    .map((value) => String(value ?? "").trim())
+    .find((value) => value && value !== "0");
+  const parts = [];
+
+  if (sheet && sheet !== EMPTY_INFO_TEXT) {
+    parts.push(`Вкладка: ${sheet}`);
+  }
+  if (rowValue) {
+    parts.push(`Строка: ${rowValue}`);
+  }
+
+  return parts.join(" · ") || EMPTY_INFO_TEXT;
+}
+
 function normalizeVacancy(item) {
   if (Array.isArray(item)) {
     return attachMetadata([
@@ -459,8 +634,8 @@ function normalizeVacancy(item) {
 
   return attachMetadata([
     deriveVacancyOwner(item),
-    firstNonEmptyString(item.title, item.role, item.company, item.client, item.customer, "—"),
-    firstNonEmptyString(item.role, item.title, toArray(item.stack ?? item.skills ?? item.tech_stack)[0], "—"),
+    firstNonEmptyString(item.title, item.company, item.canonical_role, item.role, item.client, item.customer, "—"),
+    firstNonEmptyString(item.canonical_role, item.role, item.title, toArray(item.stack ?? item.skills ?? item.tech_stack)[0], "—"),
     firstNonEmptyString(item.grade, item.level, "—"),
     firstNonEmptyString(rate, "—"),
     firstNonEmptyString(item.status, "Активно"),
@@ -474,16 +649,24 @@ function normalizeBench(item) {
       firstNonEmptyString(item[0], "—"),
       firstNonEmptyString(Array.isArray(item[1]) ? item[1][0] : item[1], "—"),
       firstNonEmptyString(item[2], "—"),
-      firstNonEmptyString(item[5], item[3], "Активно")
+      firstNonEmptyString(item[5], item[3], "Активно"),
+      EMPTY_INFO_TEXT
     ], { legacy: true });
   }
 
+  const benchReference = buildSpecialistTableReference(item);
+  const cvUrl = extractSpecialistCvUrl(
+    item?.source_meta,
+    item?.original_text,
+    extractResumeUrlFromText(item?.description)
+  );
   return attachMetadata([
     deriveSpecialistName(item),
     deriveSpecialistRole(item),
     deriveSpecialistGrade(item),
-    firstNonEmptyString(item.status, "Активно")
-  ], item);
+    firstNonEmptyString(item.status, "Активно"),
+    benchReference
+  ], { ...item, benchReference, cv_url: cvUrl || "" });
 }
 
 function normalizeInbox(item) {
@@ -507,47 +690,57 @@ function normalizeLog(item) {
   }
 
   return [
-    firstNonEmptyString(item.status, item.result, "—"),
-    firstNonEmptyString(item.model, item.provider, "—"),
-    repairMojibake(item.message_id ?? item.messageId ?? item.id ?? "—"),
-    repairMojibake(item.duration_ms ?? item.duration ?? item.latency_ms ?? "—"),
+    firstNonEmptyString(item.status, item.result, EMPTY_INFO_TEXT),
+    firstNonEmptyString(item.model, item.provider, EMPTY_INFO_TEXT),
+    firstNonEmptyString(repairMojibake(item.message_id ?? item.messageId ?? item.id ?? EMPTY_INFO_TEXT)),
+    firstNonEmptyString(repairMojibake(item.duration_ms ?? item.duration ?? item.latency_ms ?? EMPTY_INFO_TEXT)),
     toDisplayDate(item.date ?? item.created_at ?? item.timestamp)
   ];
 }
 
 function normalizeMatch(item) {
   if (item && !Array.isArray(item)) {
-    const source = item.source ?? item.origin ?? (item.is_internal || item.is_own_bench_source ? "own_bench" : "partner_bench");
+    const specialistSourceMeta = parseObjectLike(item.specialist_source_meta);
+    const isOwnBenchMatch = Boolean(item.is_internal || item.is_own_bench_source || item.specialist?.is_internal || item.specialist?.is_own_bench_source);
+    const source =
+      item.source === "own_bench" || item.source === "partner_bench"
+        ? item.source
+        : item.origin === "own_bench" || item.origin === "partner_bench"
+          ? item.origin
+          : isOwnBenchMatch
+            ? "own_bench"
+            : "partner_bench";
     const vacancyRole = firstNonEmptyString(item.vacancy?.role, item.vacancy_role, item.role);
-    const vacancyCompany = firstNonEmptyString(item.vacancy?.company, item.company, item.vacancy_company, vacancyRole, "—");
+      const vacancyCompany = firstNonEmptyString(item.vacancy?.company, item.company, item.vacancy_company, vacancyRole, EMPTY_INFO_TEXT);
     const specialistRole = firstNonEmptyString(
       item.candidate?.role,
       item.specialist_role,
       item.specialist?.role,
       item.candidate_stack?.[0],
       item.specialist_stack?.[0],
-      "—"
-    );
-    const specialistName = parseSpecialistName(item, specialistRole);
-    const matchTitle = `${specialistName || specialistRole || "—"} → ${vacancyCompany || vacancyRole || "—"}`;
+        EMPTY_INFO_TEXT
+      );
+      const specialistName = parseSpecialistName(item, specialistRole);
+      const matchTitle = `${specialistName || specialistRole || EMPTY_INFO_TEXT} → ${vacancyCompany || vacancyRole || EMPTY_INFO_TEXT}`;
     const specialistLocation = firstNonEmptyString(
       item.specialist_live_location,
       item.candidate?.location,
       item.specialist?.location,
       item.specialist_location,
       extractLabeledValue(item.specialist_original_text, ["Локация", "Location", "Город", "City"])
-    ) || "—";
-    const candidateReference = buildCandidateReference(item, specialistName, specialistLocation);
-    const specialistSourceUrl = pickActualSpecialistUrl(
+      ) || EMPTY_INFO_TEXT;
+    const candidateReference = buildCandidateReference({ ...item, specialist_source_meta: specialistSourceMeta }, specialistName, specialistLocation);
+    const candidateBenchOrigin = deriveBenchOriginLabel(item, specialistSourceMeta, item.specialist_source_display);
+    const candidateBenchTable = firstNonEmptyString(
+      specialistSourceMeta.table_name,
+      specialistSourceMeta.sheet_name,
+      extractSourceDisplayField(item.specialist_source_display, ["Таблица", "Table", "Лист", "Sheet"])
+    );
+    const specialistSourceUrl = extractSpecialistCvUrl(
+      specialistSourceMeta,
       item.specialist_live_resume_url,
-      item.specialist_live_source_url,
-      item.candidate?.sourceUrl,
-      item.candidate?.source_url,
-      item.specialist?.sourceUrl,
-      item.specialist?.source_url,
-      item.specialist_source_url,
-      item.specialist_source_display,
-      item.specialist_original_text
+      item.specialist_original_text,
+      extractResumeUrlFromText(item.specialist_description)
     ) || null;
     const score = normalizeMatchScore(item.score ?? item.similarity_score ?? 0);
     const vacancyRate = item.vacancy?.rate
@@ -566,21 +759,26 @@ function normalizeMatch(item) {
       vacancy: {
         company: vacancyCompany,
         stack: toArray(item.vacancy?.stack ?? item.vacancy_stack ?? item.vacancy_skills),
-        grade: firstNonEmptyString(item.vacancy?.grade, item.vacancy_grade, "—"),
-        rate: firstNonEmptyString(vacancyRate, "—"),
-        location: firstNonEmptyString(item.vacancy?.location, item.vacancy_location, "—"),
+          grade: firstNonEmptyString(item.vacancy?.grade, item.vacancy_grade, EMPTY_INFO_TEXT),
+          rate: firstNonEmptyString(vacancyRate, EMPTY_INFO_TEXT),
+          location: firstNonEmptyString(item.vacancy?.location, item.vacancy_location, EMPTY_INFO_TEXT),
         sourceUrl: item.vacancy?.sourceUrl ?? item.vacancy?.source_url ?? item.vacancy_source_url ?? item.source_url ?? null
       },
       candidate: {
         name: specialistName,
         role: specialistRole,
         stack: toArray(item.candidate?.stack ?? item.specialist?.stack ?? item.candidate_stack ?? item.specialist_stack),
-        grade: firstNonEmptyString(item.candidate?.grade, item.specialist?.grade, item.candidate_grade, item.specialist_grade, "—"),
-        rate: firstNonEmptyString(candidateRate, "—"),
+          grade: firstNonEmptyString(item.candidate?.grade, item.specialist?.grade, item.candidate_grade, item.specialist_grade, EMPTY_INFO_TEXT),
+          rate: firstNonEmptyString(candidateRate, EMPTY_INFO_TEXT),
         location: specialistLocation,
+        isInternal: Boolean(item.is_internal || item.specialist?.is_internal),
+        isOwnBenchSource: Boolean(item.is_own_bench_source || item.specialist?.is_own_bench_source),
         identityHint: candidateReference.identity,
         benchReference: candidateReference.reference,
+        benchOrigin: candidateBenchOrigin,
+        benchTable: candidateBenchTable,
         sourceDisplay: firstNonEmptyString(item.candidate?.sourceDisplay, item.specialist?.sourceDisplay, item.specialist_source_display, ""),
+        sourceMeta: specialistSourceMeta,
         sourceUrl: specialistSourceUrl
       },
       status: firstNonEmptyString(item.status, "На проверке"),
@@ -598,10 +796,10 @@ function normalizeMatch(item) {
   return {
     score: 0,
     title: "Автоматический мэтчинг",
-    vacancy: { company: "—", stack: [], grade: "—", rate: "—", location: "—" },
-    candidate: { name: "—", role: "—", stack: [], grade: "—", rate: "—", location: "—", identityHint: "", benchReference: "" },
+    vacancy: { company: EMPTY_INFO_TEXT, stack: [], grade: EMPTY_INFO_TEXT, rate: EMPTY_INFO_TEXT, location: EMPTY_INFO_TEXT },
+    candidate: { name: EMPTY_INFO_TEXT, role: EMPTY_INFO_TEXT, stack: [], grade: EMPTY_INFO_TEXT, rate: EMPTY_INFO_TEXT, location: EMPTY_INFO_TEXT, identityHint: "", benchReference: "" },
     status: "На проверке",
-    date: "—",
+    date: EMPTY_INFO_TEXT,
     source: "partner_bench",
     priorityLabel: "Партнерский бенч"
   };
@@ -621,12 +819,53 @@ async function getList(path, normalizer, fallbackItems, params) {
   }
 }
 
+async function getListPage(path, params) {
+  const payload = await request(path, { params });
+  return normalizeListPayload(payload);
+}
+
+async function getAllPages(path, normalizer, fallbackItems, params) {
+  try {
+    const pageSize = 200;
+    const firstPage = await getListPage(path, { ...(params ?? {}), limit: pageSize, offset: 0 });
+    const rawItems = [...firstPage.items];
+
+    for (let offset = pageSize; offset < firstPage.total; offset += pageSize) {
+      const page = await getListPage(path, { ...(params ?? {}), limit: pageSize, offset });
+      rawItems.push(...page.items);
+    }
+
+    return rawItems.map(normalizer);
+  } catch (error) {
+    if (!USE_MOCKS_ON_ERROR) {
+      throw error;
+    }
+
+    console.warn(`API fallback for ${path}:`, error);
+    return fallbackItems.map(normalizer);
+  }
+}
+
 export async function getVacancies(params) {
-  return getList("/api/vacancies", normalizeVacancy, vacancies, params);
+  return getAllPages("/api/vacancies", normalizeVacancy, vacancies, params);
 }
 
 export async function getBench(params) {
-  return getList("/api/specialists", normalizeBench, benchItems, params);
+  return getAllPages("/api/specialists", normalizeBench, benchItems, params);
+}
+
+export async function getBenchTotals() {
+  const [allPage, ownPage, partnerPage] = await Promise.all([
+    getListPage("/api/specialists", { bench_scope: "all", limit: 1, offset: 0 }),
+    getListPage("/api/specialists", { bench_scope: "own", limit: 1, offset: 0 }),
+    getListPage("/api/specialists", { bench_scope: "partner", limit: 1, offset: 0 })
+  ]);
+
+  return {
+    all: allPage.total,
+    own: ownPage.total,
+    partner: partnerPage.total
+  };
 }
 
 export async function importTextSync(payload) {
@@ -686,6 +925,16 @@ export async function rebuildMatching(params) {
   });
 }
 
+export async function saveCsvExport(payload) {
+  return request("/api/admin/exports/save-csv", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload)
+  });
+}
+
 function normalizeManualRunItem(item) {
   return {
     ...item,
@@ -739,7 +988,12 @@ export async function getLogs(params) {
 
 export async function getMatches(params) {
   try {
-    const payload = await request("/api/matches", { params });
+    const payload = await request("/api/matches", {
+      params: {
+        limit: 500,
+        ...(params ?? {})
+      }
+    });
     return extractItems(payload).map(normalizeMatch);
   } catch (error) {
     if (!USE_MOCKS_ON_ERROR) {
@@ -782,6 +1036,36 @@ export async function updateSettings(payload) {
   });
 }
 
+export async function getRoleDictionary() {
+  return request("/api/settings/role-dictionary");
+}
+
+export async function updateRoleDictionary(payload) {
+  return request("/api/settings/role-dictionary", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function getManagedEntities(params) {
+  return request("/api/settings/entities", { params });
+}
+
+export async function updateManagedEntity(entityType, entityId, payload) {
+  return request(`/api/settings/entities/${entityType}/${entityId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteManagedEntity(entityType, entityId) {
+  return request(`/api/settings/entities/${entityType}/${entityId}`, {
+    method: "DELETE"
+  });
+}
+
 export async function runOwnBenchSync() {
   return request("/api/admin/jobs/own-bench-sync", {
     method: "POST"
@@ -791,6 +1075,7 @@ export async function runOwnBenchSync() {
 export const api = {
   getVacancies,
   getBench,
+  getBenchTotals,
   importTextSync,
   importUrlSync,
   importFileSync,
@@ -798,6 +1083,7 @@ export const api = {
   upsertTelegramChannel,
   importTelegramVacancies,
   rebuildMatching,
+  saveCsvExport,
   getPartnerBenchSources,
   getApiBaseUrl,
   getInbox,
@@ -807,6 +1093,11 @@ export const api = {
   runManualMatch,
   getSettings,
   updateSettings,
+  getRoleDictionary,
+  updateRoleDictionary,
+  getManagedEntities,
+  updateManagedEntity,
+  deleteManagedEntity,
   runOwnBenchSync
 };
 

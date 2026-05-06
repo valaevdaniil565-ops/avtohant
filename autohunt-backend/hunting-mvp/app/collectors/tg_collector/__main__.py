@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 
 from .collector import TelethonCollector
 from .settings import Settings
@@ -42,6 +43,8 @@ async def _amain() -> int:
 
 
 def main() -> None:
+    if sys.platform.startswith("win"):
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     raise SystemExit(asyncio.run(_amain()))
 
 

@@ -444,7 +444,7 @@ class TelethonCollector:
             if source in ("backfill", "source_edit", "archive_manual_edit") or edited:
                 return
 
-            if self.s.ingest_via_db_jobs and source in ("source", "archive_manual"):
+            if self.s.ingest_via_db_jobs and source in ("source", "backfill", "archive_manual"):
                 await self._enqueue_db_ingest(raw, source=source)
                 return
 
@@ -804,7 +804,10 @@ class TelethonCollector:
             "sender_id": raw.get("sender_id"),
             "sender_name": raw.get("sender_name"),
             "message_url": raw.get("message_url"),
+            "message_date": (raw.get("message_date").isoformat() if raw.get("message_date") else None),
+            "edited_at": (raw.get("edited_at").isoformat() if raw.get("edited_at") else None),
             "raw_text": raw.get("raw_text") or "",
+            "raw_entities": raw.get("raw_entities"),
             "attachment_path": attachment_path,
             "attachment_name": attachment_name,
             "attachment_mime_type": _attachment_mime_type(attachment_type, attachment_name),

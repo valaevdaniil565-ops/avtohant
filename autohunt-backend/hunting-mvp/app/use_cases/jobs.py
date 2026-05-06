@@ -657,7 +657,8 @@ def schedule_interval_jobs(engine) -> list[JobRecord]:
 
     own_source_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
     own_interval_min = max(5, int(os.getenv("OWN_BENCH_SYNC_INTERVAL_MIN", "240")))
-    if own_source_url:
+    own_autosync_enabled = os.getenv("OWN_BENCH_AUTOSYNC_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    if own_source_url and own_autosync_enabled:
         own_bucket = int(now_utc.timestamp() // (own_interval_min * 60))
         queued.append(
             enqueue_own_bench_sync(
