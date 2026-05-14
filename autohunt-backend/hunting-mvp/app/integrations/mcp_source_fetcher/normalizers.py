@@ -730,7 +730,7 @@ def _pick_role(row_map: dict[str, str]) -> str | None:
     direct = row_map.get("role")
     if direct:
         candidate = direct.strip()
-        if not _looks_like_stack_blob(candidate) and not _looks_like_urlish(candidate):
+        if not _looks_like_service_metadata(candidate) and not _looks_like_stack_blob(candidate) and not _looks_like_urlish(candidate):
             return candidate
     stack_like = (row_map.get("stack") or "").strip()
     if not stack_like:
@@ -743,6 +743,11 @@ def _pick_role(row_map: dict[str, str]) -> str | None:
     if _ROLEISH_RE.search(stack_like) or ("," not in stack_like and "\n" not in stack_like and len(stack_like.split()) <= 5):
         return stack_like
     return None
+
+
+def _looks_like_service_metadata(value: str) -> bool:
+    normalized = str(value or "").strip().lower()
+    return normalized.startswith(("external source kind:", "external source url:", "entity type hint:", "row:"))
 
 
 def _pick_stack(row_map: dict[str, str], *, role: str | None) -> list[str]:

@@ -136,6 +136,14 @@ function normalizeComparableValue(value) {
   return text && text !== "—" && text !== EMPTY_INFO_TEXT ? text : "";
 }
 
+function formatDisplayPercent(value) {
+  const numeric = Number(value ?? 0);
+  if (!Number.isFinite(numeric)) {
+    return "0.0%";
+  }
+  return `${numeric.toFixed(1)}%`;
+}
+
 function firstNonEmptyString(...values) {
   for (const value of values) {
     const text = String(value ?? "").trim();
@@ -169,10 +177,13 @@ function extractSourceDisplayField(sourceDisplay, labels) {
 function buildMatchExplanation(match) {
   const vacancyStack = match.vacancy.stack ?? [];
   const candidateStack = match.candidate.stack ?? [];
+  const vacancyRole = normalizeComparableValue(match.vacancy.company);
+  const candidateRole = normalizeComparableValue(match.candidate.role);
   const candidateStackByLower = new Map(candidateStack.map((item) => [normalizeText(item), item]));
-  const commonStack = vacancyStack
+  const backendOverlap = Array.isArray(match.stackOverlap) ? match.stackOverlap.filter(Boolean) : [];
+  const commonStack = (backendOverlap.length ? backendOverlap : vacancyStack
     .filter((item) => candidateStackByLower.has(normalizeText(item)))
-    .map((item) => candidateStackByLower.get(normalizeText(item)) ?? item)
+    .map((item) => candidateStackByLower.get(normalizeText(item)) ?? item))
     .slice(0, 5);
   const vacancyGrade = normalizeComparableValue(match.vacancy.grade);
   const candidateGrade = normalizeComparableValue(match.candidate.grade);
@@ -183,10 +194,19 @@ function buildMatchExplanation(match) {
   const details = [];
 
   details.push({
+    label: "Роль",
+    value: vacancyRole && candidateRole
+      ? (normalizeText(vacancyRole).includes(normalizeText(candidateRole)) || normalizeText(candidateRole).includes(normalizeText(vacancyRole))
+          ? `совпала основная роль: ${candidateRole}`
+          : `вакансия: ${vacancyRole}; специалист: ${candidateRole}`)
+      : `роль указана: ${vacancyRole || candidateRole || EMPTY_INFO_TEXT}`
+  });
+
+  details.push({
     label: "Стек",
     value: commonStack.length
       ? `совпали ${commonStack.join(", ")}`
-      : "точного пересечения по тегам не найдено"
+      : "нет точного пересечения по стеку, проверьте вручную"
   });
 
   if (vacancyGrade || candidateGrade) {
@@ -228,6 +248,16 @@ function buildMatchExplanation(match) {
       ? "сначала проверен наш бенч"
       : "показан партнерский бенч после проверки нашего"
   });
+
+  if (match.candidate.benchOrigin || match.candidate.benchTable || match.candidate.sourceDisplay) {
+    details.push({
+      label: "Источник",
+      value: [
+        match.candidate.benchOrigin ? `бенч: ${match.candidate.benchOrigin}` : "",
+        match.candidate.benchTable ? `таблица: ${match.candidate.benchTable}` : ""
+      ].filter(Boolean).join("; ") || match.candidate.sourceDisplay
+    });
+  }
 
   return details;
 }
@@ -413,6 +443,62 @@ function pickCvLink(meta) {
     extractResumeLinkFromText(meta?.description),
     extractResumeLinkFromText(meta?.original_text)
   );
+}
+
+function pickTableLink(meta) {
+  const sourceMeta = meta?.source_meta ?? {};
+  const candidate = firstNonEmptyString(
+    sourceMeta?.external_url,
+    sourceMeta?.source_url,
+    sourceMeta?.external_metadata?.source_url,
+    meta?.table_url,
+    meta?.source_url
+  );
+  return isSpreadsheetUrl(candidate) ? candidate : "";
+}
+
+function buildSpecialistAccess(meta = {}, reference = "") {
+  const cvUrl = pickCvLink(meta);
+  if (cvUrl) {
+    return {
+      href: cvUrl,
+      text: "Открыть CV"
+    };
+  }
+
+  const tableUrl = pickTableLink(meta);
+  if (tableUrl) {
+    return {
+      href: tableUrl,
+      text: reference ? `Открыть таблицу (${reference})` : "Открыть таблицу"
+    };
+  }
+
+  return {
+    href: "",
+    text: EMPTY_INFO_TEXT
+  };
+}
+
+function buildMatchCandidateAccess(match) {
+  const candidate = match?.candidate ?? {};
+  const reference = normalizeComparableValue(candidate.benchReference);
+  if (candidate.sourceUrl) {
+    return {
+      href: candidate.sourceUrl,
+      text: "Открыть CV"
+    };
+  }
+  if (candidate.tableUrl) {
+    return {
+      href: candidate.tableUrl,
+      text: reference ? `Открыть таблицу (${reference})` : "Открыть таблицу"
+    };
+  }
+  return {
+    href: "",
+    text: reference || EMPTY_INFO_TEXT
+  };
 }
 
 function buildDialogLinkRow(label, href, text) {
@@ -776,6 +862,7 @@ function App() {
   const [benchTotals, setBenchTotals] = React.useState({ all: 0, own: 0, partner: 0 });
   const [ownBenchSourceUrl, setOwnBenchSourceUrl] = React.useState("");
   const [isOwnBenchSyncing, setIsOwnBenchSyncing] = React.useState(false);
+  const [isRefreshingAll, setIsRefreshingAll] = React.useState(false);
   const [apiStatus, setApiStatus] = React.useState(initialApiStatus);
   const [roleDictionary, setRoleDictionary] = React.useState([]);
   const [managedVacancies, setManagedVacancies] = React.useState([]);
@@ -1042,6 +1129,30 @@ function App() {
     });
   };
 
+  const refreshAllCollections = React.useCallback(async () => {
+    await Promise.all([
+      loadCollection("inbox"),
+      loadCollection("vacancies"),
+      loadCollection("bench"),
+      loadCollection("matches"),
+      loadCollection("logs"),
+      loadTelegramChannels(),
+      loadSettings(),
+      loadPartnerBenchSources(),
+      loadBenchTotals(),
+      loadRoleDictionary(),
+      loadManagedEntities()
+    ]);
+  }, [
+    loadBenchTotals,
+    loadCollection,
+    loadManagedEntities,
+    loadPartnerBenchSources,
+    loadRoleDictionary,
+    loadSettings,
+    loadTelegramChannels
+  ]);
+
   const handleSearch = (pageName, rawFilters) => {
     const filters = rawFilters.map(normalizeText).filter(Boolean);
     const source = sourceCollections[pageName];
@@ -1136,6 +1247,39 @@ function App() {
     setNotice(`Релевантность пересчитана. Обработано вакансий: ${result.processed_vacancies ?? 0}.`);
   };
 
+  const handleRefreshAll = async () => {
+    if (isRefreshingAll) {
+      return;
+    }
+
+    setIsRefreshingAll(true);
+    try {
+      const result = await api.runFullRefresh({ limit: 500 });
+      const processedVacancies = Number(result?.processed_vacancies ?? 0);
+      const updatedMatches = Number(result?.updated_matches ?? 0);
+      const closedVacancies = Number(result?.closed_vacancies ?? 0);
+      const importedVacancies = Number(result?.telegram_imported_vacancies ?? 0);
+      const staleMatchesRemoved = Number(result?.stale_matches_removed ?? 0);
+      const syncHints = [
+        result?.own_bench_job_id ? "наш бенч поставлен в синк" : "",
+        result?.partner_sync_job_id ? "партнёры поставлены в синк" : ""
+      ].filter(Boolean).join(", ");
+
+      await refreshAllCollections();
+      setNotice(`Обновление завершено: из Telegram добавлено ${importedVacancies}, закрыто вакансий ${closedVacancies}, удалено устаревших совпадений ${staleMatchesRemoved}, проверено вакансий ${processedVacancies}, обновлено совпадений ${updatedMatches}${syncHints ? `. Дополнительно: ${syncHints}.` : "."}`);
+    } catch (error) {
+      console.error("Failed to refresh all project data:", error);
+      try {
+        await refreshAllCollections();
+      } catch (refreshError) {
+        console.error("Failed to refresh collections after full refresh error:", refreshError);
+      }
+      setNotice("Не удалось полностью обновить проект. Часть данных могла обновиться, проверь вкладки и повтори ещё раз.");
+    } finally {
+      setIsRefreshingAll(false);
+    }
+  };
+
   const handleOwnBenchSync = async () => {
     const normalizedUrl = String(ownBenchSourceUrl ?? "").trim();
     if (!normalizedUrl) {
@@ -1201,7 +1345,7 @@ function App() {
       sections: [
         {
           title: "Входящие",
-          columns: ["Тип", "Партнёр / источник", "Специалист / автор", "Чат / источник", "Превью", "Статус", "Дата", "Ссылка на пост"],
+          columns: ["Тип", "Партнёр / источник", "Специалист / автор", "Чат / источник", "Превью", "Статус", "Дата", "Добавлено в БД", "Ссылка на пост"],
           rows: collections.inbox.map((item) => [
             item[0],
             resolveInboxExportPartnerName(item, partnerBenchSources),
@@ -1210,6 +1354,7 @@ function App() {
             item[3],
             item[4],
             item[5],
+            item[6],
             {
               text: String(item?.meta?.message_url ?? item?.meta?.messageUrl ?? "").trim() ? "Открыть пост" : EMPTY_INFO_TEXT,
               href: String(item?.meta?.message_url ?? item?.meta?.messageUrl ?? "").trim()
@@ -1224,7 +1369,7 @@ function App() {
   const handleExportVacancies = React.useCallback(async () => {
     const payload = {
       filename: "autohunt_vacancies.csv",
-      columns: ["Партнёр / источник", "Владелец чата", "Вакансия", "Роль", "Грейд", "Ставка", "Статус", "Дата публикации", "Сообщение из Telegram"],
+      columns: ["Партнёр / источник", "Владелец чата", "Вакансия", "Роль", "Грейд", "Ставка", "Статус", "Дата публикации", "Добавлено в БД", "Сообщение из Telegram"],
       rows: collections.vacancies.map((item) => {
         const meta = item?.meta ?? {};
         const telegramMessageText = firstNonEmptyString(
@@ -1245,6 +1390,7 @@ function App() {
           item[4],
           item[5],
           item[6],
+          item[7],
           telegramMessageText
         ];
       })
@@ -1272,10 +1418,10 @@ function App() {
       sections: [
         {
           title: benchScope === "own" ? "Наш бенч" : benchScope === "partner" ? "Бенч партнёров" : "Все специалисты",
-          columns: ["Компания / бенч", "ФИО", "Роль", "Грейд", "Статус", "Строка в таблице", "CV"],
+          columns: ["Компания / бенч", "ФИО", "Роль", "Грейд", "Статус", "Строка в таблице", "Дата обновления", "Добавлено в БД", "CV"],
           rows: collections.bench.map((item) => {
             const meta = item?.meta ?? {};
-            const cvHref = pickCvLink(meta);
+            const access = buildSpecialistAccess(meta, item[4]);
             return [
               resolveBenchExportPartnerName(item, partnerBenchSources, ownBenchSourceUrl),
               item[0],
@@ -1283,7 +1429,9 @@ function App() {
               item[2],
               item[3],
               item[4],
-              { text: cvHref ? "Открыть CV" : EMPTY_INFO_TEXT, href: cvHref }
+              item[5],
+              item[6],
+              { text: access.text, href: access.href }
             ];
           })
         }
@@ -1302,13 +1450,14 @@ function App() {
       sections: [
         {
           title: sectionTitle,
-          columns: ["Компания партнёра", "Таблица", "Вакансия", "Ссылка на вакансию", "Специалист", "CV / профиль", "Совпадение", "Почему релевантно"],
+          columns: ["Компания партнёра", "Таблица", "Вакансия", "Ссылка на вакансию", "Специалист", "CV / профиль", "Совпадение", "Дата и время", "Добавлено в БД", "Почему релевантно"],
           rows: visibleMatches.map((match) => {
+            const candidateAccessLink = buildMatchCandidateAccess(match);
             const hasCvLink = Boolean(match.candidate.sourceUrl);
             const partnerName = resolvePartnerBenchName(match, partnerBenchSources);
             const sourceParts = [match.candidate.benchTable ? `Таблица: ${match.candidate.benchTable}` : ""].filter(Boolean);
-            const candidateAccess = hasCvLink
-              ? { text: "Открыть CV / профиль", href: match.candidate.sourceUrl }
+            const candidateAccess = candidateAccessLink.href
+              ? { text: candidateAccessLink.text, href: candidateAccessLink.href }
               : [...sourceParts, match.candidate.benchReference || `Строка в таблице: ${EMPTY_INFO_TEXT}`].filter(Boolean).join(" · ");
             const exportReason = buildMatchExplanation(match)
               .filter((detail) => hasCvLink ? detail.label !== "Строка в таблице" : true)
@@ -1322,7 +1471,9 @@ function App() {
               { text: match.vacancy.sourceUrl ? "Открыть вакансию" : EMPTY_INFO_TEXT, href: match.vacancy.sourceUrl },
               match.candidate.name,
               candidateAccess,
-              `${match.score}%`,
+              formatDisplayPercent(match.score),
+              match.date || EMPTY_INFO_TEXT,
+              match.createdDate || EMPTY_INFO_TEXT,
               exportReason
             ];
           })
@@ -1339,7 +1490,7 @@ function App() {
 
     const meta = payload.meta ?? {};
     const sourceUrl = extractFirstUrl(meta.source_url) || extractFirstUrl(meta.source_display);
-    const cvUrl = pickCvLink(meta);
+    const specialistAccess = buildSpecialistAccess(meta, payload?.[4] ?? meta.benchReference ?? EMPTY_INFO_TEXT);
     const inboxPostUrl = String(meta.message_url ?? meta.messageUrl ?? "").trim();
 
     const dialogByKind = {
@@ -1351,6 +1502,7 @@ function App() {
           ["Превью", payload[3]],
           ["Статус", payload[4]],
           ["Дата", payload[5]],
+          ["Добавлено в БД", payload[6]],
           buildDialogLinkRow("Ссылка на пост", inboxPostUrl, "Открыть пост")
         ]
       },
@@ -1363,6 +1515,7 @@ function App() {
           ["Ставка", payload[4]],
           ["Статус", payload[5]],
           ["Дата публикации", payload[6]],
+          ["Добавлено в БД", payload[7]],
           buildDialogLinkRow("Источник вакансии", sourceUrl, "Открыть источник")
         ].filter(Boolean)
       },
@@ -1373,7 +1526,9 @@ function App() {
           ["Грейд", payload[2]],
           ["Статус", payload[3]],
           ["Строка в таблице", payload[4] ?? meta.benchReference ?? EMPTY_INFO_TEXT],
-          buildDialogLinkRow("CV", cvUrl, "Открыть CV")
+          ["Дата обновления", payload[5] ?? EMPTY_INFO_TEXT],
+          ["Добавлено в БД", payload[6] ?? EMPTY_INFO_TEXT],
+          buildDialogLinkRow(specialistAccess.href === pickCvLink(meta) && specialistAccess.href ? "CV" : "Таблица / CV", specialistAccess.href, specialistAccess.text)
         ].filter(Boolean)
       },
       logs: {
@@ -1383,7 +1538,8 @@ function App() {
           ["Модель", payload[1]],
           ["Message ID", payload[2]],
           ["Длительность", payload[3]],
-          ["Дата", payload[4]]
+          ["Дата", payload[4]],
+          ["Добавлено в БД", payload[5]]
         ]
       }
     };
@@ -1452,6 +1608,8 @@ function App() {
       <main className="content">
         <TopBar
           onClear={clearAllResults}
+          onRefreshAll={handleRefreshAll}
+          isRefreshingAll={isRefreshingAll}
         />
         <BackendStatusBanner status={apiStatus} hasLoadedData={hasLoadedData} />
         {current.id === "dashboard" && (
@@ -1570,12 +1728,21 @@ function App() {
   );
 }
 
-function TopBar({ onClear }) {
+function TopBar({ onClear, onRefreshAll, isRefreshingAll }) {
   return (
     <header className="topbar topbar--stacked">
       <div className="topbar__row">
         <div className="topbar__left" />
         <div className="topbar__actions">
+          <button
+            type="button"
+            className="btn btn--success btn--compact"
+            onClick={onRefreshAll}
+            disabled={isRefreshingAll}
+            title="Подтянуть вакансии, обновить бенчи и пересчитать совпадения"
+          >
+            {isRefreshingAll ? "Обновляем..." : "Обновить всё"}
+          </button>
           <button type="button" className="icon-button" onClick={onClear} title="Очистить результаты">
             ✕
           </button>
@@ -1692,16 +1859,16 @@ function DashboardPage({
                             Открыть вакансию
                           </a>
                         ) : null}
-                        {match.vacancy.sourceUrl && match.candidate.sourceUrl ? " · " : null}
-                        {match.candidate.sourceUrl ? (
-                          <a href={match.candidate.sourceUrl} target="_blank" rel="noreferrer">
-                            Открыть специалиста
+                        {match.vacancy.sourceUrl && buildMatchCandidateAccess(match).href ? " · " : null}
+                        {buildMatchCandidateAccess(match).href ? (
+                          <a href={buildMatchCandidateAccess(match).href} target="_blank" rel="noreferrer">
+                            {buildMatchCandidateAccess(match).text}
                           </a>
                         ) : null}
                       </div>
                     ) : null}
                   </div>
-                  <Badge tone="purple">{match.score}%</Badge>
+                  <Badge tone="purple">{formatDisplayPercent(match.score)}</Badge>
                 </div>
               ))}
             </div>
@@ -1748,7 +1915,7 @@ function InboxPage({ items, total, onRefresh, onExport, onSearch, onOpen }) {
       />
       <FilterBar fields={["Поиск по чату...", "Тип", "Статус"]} buttonLabel="Искать" onSubmit={onSearch} />
       <Table
-        columns={["Тип", "Чат / источник", "Превью", "Статус", "Дата", ""]}
+        columns={["Тип", "Чат / источник", "Превью", "Статус", "Дата", "Добавлено в БД", ""]}
         rows={items.map((item) => [
           <Badge key={`t-${item[1]}`} tone={item[0] === "Бенч" ? "blue" : item[0] === "Другое" ? "gray" : "purple"}>
             {item[0]}
@@ -1762,6 +1929,7 @@ function InboxPage({ items, total, onRefresh, onExport, onSearch, onOpen }) {
             {item[4]}
           </Badge>,
           item[5],
+          item[6],
           <button key={`open-${item[1]}`} className="table-action" type="button" onClick={() => onOpen(item)} title="Открыть источник">
             ↗
           </button>
@@ -1785,7 +1953,7 @@ function VacanciesPage({ items, total, onRefresh, onExport, onSearch, onOpen }) 
       />
       <FilterBar fields={["Владелец чата", "Вакансия", "Роль", "Грейд", "Статус"]} buttonLabel="Искать" onSubmit={onSearch} />
       <Table
-        columns={["Владелец чата", "Вакансия", "Роль", "Грейд", "Ставка", "Статус", "Дата публикации", ""]}
+        columns={["Владелец чата", "Вакансия", "Роль", "Грейд", "Ставка", "Статус", "Дата публикации", "Добавлено в БД", ""]}
         rows={items.map((item) => [
           <div key={`owner-${item[1]}`} className="cell-subtitle">{item[0]}</div>,
           <div key={`vacancy-${item[1]}`} className="cell-title">{item[1]}</div>,
@@ -1794,8 +1962,9 @@ function VacanciesPage({ items, total, onRefresh, onExport, onSearch, onOpen }) 
             {item[3]}
           </Badge>,
           item[4],
-          <Badge key={`status-${item[1]}`} tone="green">{item[5]}</Badge>,
+          <Badge key={`status-${item[1]}`} tone={item[5] === "Закрыто" ? "gray" : "green"}>{item[5]}</Badge>,
           item[6],
+          item[7],
           <button key={`details-${item[1]}`} className="table-action" type="button" onClick={() => onOpen(item)} title="Показать детали">
             ⋯
           </button>
@@ -1868,7 +2037,7 @@ function BenchPage({
         </div>
       </Panel>
       <Table
-        columns={["ФИО", "Специалист", "Грейд", "Статус", "Строка в таблице", ""]}
+        columns={["ФИО", "Специалист", "Грейд", "Статус", "Строка в таблице", "Дата обновления", "Добавлено в БД", ""]}
         rows={items.map((item) => [
           <div key={`person-${item[0]}`} className="person-cell">
             <div className="avatar-mini">{item[0][0]}</div>
@@ -1880,6 +2049,8 @@ function BenchPage({
           </Badge>,
           <Badge key={`status-${item[0]}`} tone="green">{item[3]}</Badge>,
           <div key={`row-${item[0]}`} className="cell-subtitle">{item[4] || EMPTY_INFO_TEXT}</div>,
+          <div key={`date-${item[0]}`} className="cell-subtitle">{item[5] || EMPTY_INFO_TEXT}</div>,
+          <div key={`created-${item[0]}`} className="cell-subtitle">{item[6] || EMPTY_INFO_TEXT}</div>,
           <button key={`candidate-${item[0]}`} className="table-action" type="button" onClick={() => onOpen(item)} title="Открыть профиль">
             ↗
           </button>
@@ -1980,7 +2151,7 @@ function MatchesPage({ items, scope, onScopeChange, sortOrder, onSortChange, onR
           visibleItems.map((match, index) => (
             <article key={`${match.source}-${match.vacancy.company}-${match.candidate.name}-${match.date}-${index}`} className="match-card">
               <div className="match-card__head">
-                <div className="score-box">{match.score}%</div>
+                <div className="score-box">{formatDisplayPercent(match.score)}</div>
                 <div>
                   <div className="match-card__eyebrow">Релевантность</div>
                   <h3>{match.title}</h3>
@@ -2013,8 +2184,8 @@ function MatchesPage({ items, scope, onScopeChange, sortOrder, onSortChange, onR
                   location={match.candidate.location}
                   identityHint={match.candidate.identityHint}
                   reference={match.candidate.benchReference}
-                  sourceUrl={match.candidate.sourceUrl}
-                  sourceLabel="Открыть CV / профиль"
+                  sourceUrl={match.candidate.sourceUrl || match.candidate.tableUrl}
+                  sourceLabel={match.candidate.sourceUrl ? "Открыть CV" : "Открыть таблицу"}
                 />
               </div>
 
@@ -2022,6 +2193,7 @@ function MatchesPage({ items, scope, onScopeChange, sortOrder, onSortChange, onR
 
               <div className="match-card__footer">
                 <span>{match.date}</span>
+                <span>Добавлено в БД: {match.createdDate || EMPTY_INFO_TEXT}</span>
                 <div className="match-card__actions">
                   <button className="btn btn--ghost" type="button" onClick={() => onAction("reject", match.title)}>
                     Отклонить
@@ -2211,13 +2383,14 @@ function LogsPage({ items, total, onRefresh, onSearch, onOpen }) {
 
       <FilterBar fields={["Результат"]} buttonLabel="Искать" onSubmit={onSearch} />
       <Table
-        columns={["Статус", "Модель", "ID сообщения", "Время (мс)", "Дата", ""]}
+        columns={["Статус", "Модель", "ID сообщения", "Время (мс)", "Дата", "Добавлено в БД", ""]}
         rows={items.map((item) => [
           <Badge key={`log-status-${item[2]}`} tone={item[0] === "OK" ? "green" : "red"}>{item[0]}</Badge>,
           item[1],
           item[2],
           item[3],
           item[4],
+          item[5],
           <button key={`log-${item[2]}`} className="table-action" type="button" onClick={() => onOpen(item)} title="Показать лог">
             ⋯
           </button>

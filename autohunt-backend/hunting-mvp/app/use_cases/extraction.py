@@ -108,7 +108,12 @@ def sanitize_stack_values(value: Any) -> list[str]:
 
 def coerce_entity_role(role: Any, *, stack: list[str], raw_unit_text: str, kind: str) -> str:
     candidate = str(role or "").strip()
-    if candidate and not looks_like_stack_blob(candidate) and not looks_like_urlish(candidate):
+    if (
+        candidate
+        and not looks_like_service_metadata(candidate)
+        and not looks_like_stack_blob(candidate)
+        and not looks_like_urlish(candidate)
+    ):
         return truncate_text(candidate, 255) or "Unknown"
 
     pre = preprocess_for_llm(raw_unit_text, kind=kind)
@@ -125,6 +130,13 @@ def coerce_entity_role(role: Any, *, stack: list[str], raw_unit_text: str, kind:
             return truncate_text(token, 255) or "Unknown"
 
     return "Unknown"
+
+
+def looks_like_service_metadata(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    if not text:
+        return False
+    return text.startswith(("external source kind:", "external source url:", "entity type hint:", "row:"))
 
 
 def coerce_person_name(fields: dict[str, Any], raw_unit_text: str, *, role: str | None = None) -> str | None:

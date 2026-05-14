@@ -364,10 +364,21 @@ button:hover {
   border-color: rgba(23, 178, 107, 0.18);
 }
 
+.btn--compact {
+  padding: 8px 12px;
+  min-height: 32px;
+}
+
 :root[data-theme="light"] .btn--success {
   background: rgba(23, 178, 107, 0.14);
   color: #0d7a4f;
   border-color: rgba(23, 178, 107, 0.24);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+  transform: none;
 }
 
 .panel,

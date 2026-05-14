@@ -158,6 +158,44 @@ def _load_external_resume_text(
     return cache[normalized_url]
 
 
+_TELEGRAM_VACANCY_FORCE_MARKERS = (
+    "ставка",
+    "грейд",
+    "локация",
+    "формат",
+    "требования",
+    "обязанности",
+    "стек",
+    "ищем",
+    "вакансия",
+    "опыт",
+    "remote",
+    "fulltime",
+    "python",
+    "java",
+    "golang",
+    "go ",
+    "devops",
+    "qa",
+    "analyst",
+    "frontend",
+    "backend",
+    "fullstack",
+)
+_TELEGRAM_VACANCY_SKIP_MARKERS = (
+    "всем отличной недели",
+    "держите заряд",
+    "обновили ставку",
+    "всем спасибо",
+    "позиция закрыта",
+    "вакансия закрыта",
+    "набор на стопе",
+    "продолжаем поиск кандидатов",
+    "еще +1 резюме нужно",
+    "еще 1 резюме нужно",
+)
+
+
 _CLOSED_VACANCY_MARKERS = (
     "закрыт",
     "закрыта",
@@ -170,6 +208,21 @@ _CLOSED_VACANCY_MARKERS = (
     "on hold",
     "неактуально",
 )
+
+
+def _should_force_telegram_vacancy(raw_text: str, trace_source_kind: str | None) -> bool:
+    if trace_source_kind not in {"vacancy", "channel", "telegram_message"}:
+        return False
+    normalized = normalize_short_bench_line(raw_text).lower()
+    if not normalized or len(normalized) < 20:
+        return False
+    if any(marker in normalized for marker in _TELEGRAM_VACANCY_SKIP_MARKERS):
+        return False
+    if any(marker in normalized for marker in _TELEGRAM_VACANCY_FORCE_MARKERS):
+        return True
+    if "#" in normalized and any(char.isdigit() for char in normalized):
+        return True
+    return False
 
 
 def _detect_closed_telegram_vacancy(raw_text: str, raw_entities: list[dict[str, Any]] | None) -> tuple[bool, str | None]:
@@ -410,7 +463,7 @@ def _process_units(
             structured_fields = None
 
         local_forced = forced_type or unit_entity_hint
-        if kind == "telegram" and not local_forced and trace_source_kind in ("channel", "vacancy", "telegram_message"):
+        if kind == "telegram" and not local_forced and _should_force_telegram_vacancy(raw_unit_text, trace_source_kind):
             local_forced = "VACANCY"
         pre = preprocess_for_llm(normalized_unit_text, kind=local_forced)
         clean_text = pre.text

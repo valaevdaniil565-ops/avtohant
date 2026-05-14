@@ -218,11 +218,44 @@ function parseObjectLike(value) {
 }
 
 function toDisplayDate(value) {
-  if (!value) {
+  const readable = toReadableText(value);
+  if (!readable) {
     return EMPTY_INFO_TEXT;
   }
 
-  return toReadableText(value) || EMPTY_INFO_TEXT;
+  const parsedDate = new Date(readable);
+  if (Number.isNaN(parsedDate.getTime())) {
+    return readable;
+  }
+
+  try {
+    return new Intl.DateTimeFormat("ru-RU", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(parsedDate);
+  } catch {
+    return readable;
+  }
+}
+
+function toDisplayStatus(value, fallback = "Активно") {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  if (!normalized) {
+    return fallback;
+  }
+  if (normalized === "active") {
+    return "Активно";
+  }
+  if (normalized === "closed") {
+    return "Закрыто";
+  }
+  if (normalized === "hidden") {
+    return "Скрыто";
+  }
+  return toReadableText(value) || fallback;
 }
 
 function extractUrls(value) {
@@ -282,6 +315,20 @@ function pickResumeUrl(...values) {
   return explicit ?? "";
 }
 
+function pickSpreadsheetUrl(...values) {
+  const urls = values.flatMap((value) => extractUrls(value));
+  const sheetUrl = urls.find((url) => isSpreadsheetUrl(url) && !isTelegramUrl(url));
+  if (sheetUrl) {
+    return sheetUrl;
+  }
+
+  const explicit = values
+    .map((value) => String(value ?? "").trim())
+    .find((value) => value && /^https?:\/\//i.test(value) && isSpreadsheetUrl(value) && !isTelegramUrl(value));
+
+  return explicit ?? "";
+}
+
 function extractSpecialistCvUrl(sourceMeta, ...fallbackValues) {
   const meta = parseObjectLike(sourceMeta);
   return pickResumeUrl(
@@ -290,6 +337,18 @@ function extractSpecialistCvUrl(sourceMeta, ...fallbackValues) {
     meta?.resume_url,
     extractResumeUrlFromText(meta?.description),
     extractResumeUrlFromText(meta?.normalized_text),
+    ...fallbackValues
+  );
+}
+
+function extractSpecialistTableUrl(sourceMeta, ...fallbackValues) {
+  const meta = parseObjectLike(sourceMeta);
+  return pickSpreadsheetUrl(
+    meta?.external_url,
+    meta?.source_url,
+    meta?.external_metadata?.source_url,
+    meta?.table_url,
+    meta?.sheet_url,
     ...fallbackValues
   );
 }
@@ -308,7 +367,15 @@ function normalizeMatchScore(value) {
   }
 
   const percentScore = rawScore <= 1 ? rawScore * 100 : rawScore;
-  return Math.max(1, Math.min(100, Math.round(percentScore)));
+  return Math.max(1, Math.min(100, Math.round(percentScore * 10) / 10));
+}
+
+function formatPercentScore(value) {
+  const numeric = Number(value ?? 0);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return "0.0%";
+  }
+  return `${numeric.toFixed(1)}%`;
 }
 
 function formatMoneyRange(min, max, currency = "RUB") {
@@ -623,7 +690,8 @@ function normalizeVacancy(item) {
       firstNonEmptyString(item[2], "—"),
       firstNonEmptyString(item[3], "—"),
       firstNonEmptyString(item[4], "Активно"),
-      firstNonEmptyString(item[5], "—")
+      firstNonEmptyString(item[5], "—"),
+      EMPTY_INFO_TEXT
     ], { legacy: true });
   }
 
@@ -638,8 +706,9 @@ function normalizeVacancy(item) {
     firstNonEmptyString(item.canonical_role, item.role, item.title, toArray(item.stack ?? item.skills ?? item.tech_stack)[0], "—"),
     firstNonEmptyString(item.grade, item.level, "—"),
     firstNonEmptyString(rate, "—"),
-    firstNonEmptyString(item.status, "Активно"),
-    toDisplayDate(item.published_at ?? item.date ?? item.created_at ?? item.updated_at)
+    toDisplayStatus(item.status, "Активно"),
+    toDisplayDate(item.published_at ?? item.date ?? item.created_at ?? item.updated_at),
+    toDisplayDate(item.created_at)
   ], item);
 }
 
@@ -650,6 +719,8 @@ function normalizeBench(item) {
       firstNonEmptyString(Array.isArray(item[1]) ? item[1][0] : item[1], "—"),
       firstNonEmptyString(item[2], "—"),
       firstNonEmptyString(item[5], item[3], "Активно"),
+      EMPTY_INFO_TEXT,
+      EMPTY_INFO_TEXT,
       EMPTY_INFO_TEXT
     ], { legacy: true });
   }
@@ -660,13 +731,20 @@ function normalizeBench(item) {
     item?.original_text,
     extractResumeUrlFromText(item?.description)
   );
+  const tableUrl = extractSpecialistTableUrl(
+    item?.source_meta,
+    item?.source_url,
+    item?.source_display
+  );
   return attachMetadata([
     deriveSpecialistName(item),
     deriveSpecialistRole(item),
     deriveSpecialistGrade(item),
-    firstNonEmptyString(item.status, "Активно"),
-    benchReference
-  ], { ...item, benchReference, cv_url: cvUrl || "" });
+    toDisplayStatus(item.status, "Активно"),
+    benchReference,
+    toDisplayDate(item.updated_at ?? item.created_at ?? item.source_meta?.message_date),
+    toDisplayDate(item.created_at)
+  ], { ...item, benchReference, cv_url: cvUrl || "", table_url: tableUrl || "" });
 }
 
 function normalizeInbox(item) {
@@ -679,8 +757,9 @@ function normalizeInbox(item) {
     firstNonEmptyString(item.source, item.chat, item.channel, "—"),
     firstNonEmptyString(item.author, item.username, item.sender, "—"),
     firstNonEmptyString(item.preview, item.text, item.summary, "—"),
-    firstNonEmptyString(item.status, "Активно"),
-    toDisplayDate(item.date ?? item.created_at ?? item.received_at)
+    toDisplayStatus(item.status, "Активно"),
+    toDisplayDate(item.date ?? item.created_at ?? item.received_at),
+    toDisplayDate(item.created_at)
   ], item);
 }
 
@@ -694,7 +773,8 @@ function normalizeLog(item) {
     firstNonEmptyString(item.model, item.provider, EMPTY_INFO_TEXT),
     firstNonEmptyString(repairMojibake(item.message_id ?? item.messageId ?? item.id ?? EMPTY_INFO_TEXT)),
     firstNonEmptyString(repairMojibake(item.duration_ms ?? item.duration ?? item.latency_ms ?? EMPTY_INFO_TEXT)),
-    toDisplayDate(item.date ?? item.created_at ?? item.timestamp)
+    toDisplayDate(item.date ?? item.created_at ?? item.timestamp),
+    toDisplayDate(item.created_at)
   ];
 }
 
@@ -742,7 +822,14 @@ function normalizeMatch(item) {
       item.specialist_original_text,
       extractResumeUrlFromText(item.specialist_description)
     ) || null;
+    const specialistTableUrl = extractSpecialistTableUrl(
+      specialistSourceMeta,
+      item.specialist_source_url,
+      item.specialist_source_display
+    ) || null;
     const score = normalizeMatchScore(item.score ?? item.similarity_score ?? 0);
+    const scoreComponents = parseObjectLike(item.score_components);
+    const stackOverlap = toArray(scoreComponents.stack_overlap ?? item.stack_overlap ?? item.overlap);
     const vacancyRate = item.vacancy?.rate
       ?? item.vacancy_rate
       ?? formatMoneyRange(item.vacancy_rate_min, item.vacancy_rate_max, item.vacancy_currency);
@@ -779,10 +866,14 @@ function normalizeMatch(item) {
         benchTable: candidateBenchTable,
         sourceDisplay: firstNonEmptyString(item.candidate?.sourceDisplay, item.specialist?.sourceDisplay, item.specialist_source_display, ""),
         sourceMeta: specialistSourceMeta,
-        sourceUrl: specialistSourceUrl
+        sourceUrl: specialistSourceUrl,
+        tableUrl: specialistTableUrl
       },
       status: firstNonEmptyString(item.status, "На проверке"),
-      date: item.date ?? toDisplayDate(item.created_at),
+      date: toDisplayDate(item.date ?? item.updated_at ?? item.created_at),
+      createdDate: toDisplayDate(item.created_at),
+      scoreComponents,
+      stackOverlap,
       source,
       priorityLabel:
         firstNonEmptyString(
@@ -800,6 +891,7 @@ function normalizeMatch(item) {
     candidate: { name: EMPTY_INFO_TEXT, role: EMPTY_INFO_TEXT, stack: [], grade: EMPTY_INFO_TEXT, rate: EMPTY_INFO_TEXT, location: EMPTY_INFO_TEXT, identityHint: "", benchReference: "" },
     status: "На проверке",
     date: EMPTY_INFO_TEXT,
+    createdDate: EMPTY_INFO_TEXT,
     source: "partner_bench",
     priorityLabel: "Партнерский бенч"
   };
@@ -920,6 +1012,13 @@ export async function importTelegramVacancies(params) {
 
 export async function rebuildMatching(params) {
   return request("/api/admin/matching/rebuild", {
+    method: "POST",
+    params
+  });
+}
+
+export async function runFullRefresh(params) {
+  return request("/api/admin/refresh/full", {
     method: "POST",
     params
   });
@@ -1072,6 +1171,18 @@ export async function runOwnBenchSync() {
   });
 }
 
+export async function runPartnerSync() {
+  return request("/api/admin/jobs/partner-sync", {
+    method: "POST"
+  });
+}
+
+export async function runVacancyStatusReconcile() {
+  return request("/api/admin/vacancies/reconcile-statuses", {
+    method: "POST"
+  });
+}
+
 export const api = {
   getVacancies,
   getBench,
@@ -1083,6 +1194,7 @@ export const api = {
   upsertTelegramChannel,
   importTelegramVacancies,
   rebuildMatching,
+  runFullRefresh,
   saveCsvExport,
   getPartnerBenchSources,
   getApiBaseUrl,
@@ -1098,7 +1210,9 @@ export const api = {
   getManagedEntities,
   updateManagedEntity,
   deleteManagedEntity,
-  runOwnBenchSync
+  runOwnBenchSync,
+  runPartnerSync,
+  runVacancyStatusReconcile
 };
 
 

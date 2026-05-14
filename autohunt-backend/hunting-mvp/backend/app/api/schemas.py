@@ -456,6 +456,25 @@ class MatchingRebuildResponse(BaseModel):
     updated_matches: int = 0
 
 
+class FullRefreshResponse(BaseModel):
+    status: str
+    telegram_selected_messages: int = 0
+    telegram_imported_vacancies: int = 0
+    closed_vacancies: int = 0
+    stale_matches_removed: int = 0
+    processed_vacancies: int = 0
+    updated_matches: int = 0
+    own_bench_job_id: Optional[str] = None
+    partner_sync_job_id: Optional[str] = None
+    errors: list[str] = Field(default_factory=list)
+
+
+class VacancyStatusReconcileResponse(BaseModel):
+    status: str
+    processed_vacancies: int = 0
+    closed_vacancies: int = 0
+
+
 class PartnerBenchSourceItem(BaseModel):
     name: str
     source_url: str

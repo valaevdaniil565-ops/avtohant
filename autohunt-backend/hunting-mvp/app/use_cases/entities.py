@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import text
@@ -10,6 +11,8 @@ from app.db.repo import build_search_text
 from app.services.role_catalog import load_role_dictionary, map_role
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_setting
 from app.use_cases import matching as matching_use_cases
+
+VACANCY_MAX_AGE_DAYS = 14
 
 _MOJIBAKE_RE = re.compile(r"[ÐÑ]|Р[А-яA-Za-zЁё]|С[А-яA-Za-zЁё]|вЂ|Ѓ|�")
 
@@ -51,6 +54,31 @@ def _parse_json_list(value: Any) -> list[Any]:
     except Exception:
         return []
     return parsed if isinstance(parsed, list) else []
+
+
+def _parse_datetime_value(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _is_recent_vacancy(item: dict[str, Any], *, max_age_days: int = VACANCY_MAX_AGE_DAYS) -> bool:
+    activity_at = (
+        _parse_datetime_value(item.get("published_at"))
+        or _parse_datetime_value(item.get("created_at"))
+        or _parse_datetime_value(item.get("updated_at"))
+    )
+    if activity_at is None:
+        return True
+    now = datetime.now(activity_at.tzinfo or timezone.utc)
+    return activity_at >= now - timedelta(days=max_age_days)
 
 
 def _looks_broken_text(value: Any) -> bool:
@@ -311,12 +339,19 @@ _NOISE_VACANCY_MARKERS = [
     "\u0440\u0435\u0437\u044e\u043c\u0435 \u043d\u0435 \u043d\u0443\u0436\u043d\u043e",
     "\u0436\u0434\u0443 \u043a\u0430\u043d\u0434\u0438\u0434\u0430\u0442\u043e\u0432",
     "\u0440\u0435\u0437\u044e\u043c\u0435 \u0432\u043e\u0437\u044c\u043c\u0443",
+    "\u0432\u0441\u0435\u043c \u043e\u0442\u043b\u0438\u0447\u043d\u043e\u0439 \u043d\u0435\u0434\u0435\u043b\u0438",
+    "\u0434\u0435\u0440\u0436\u0438\u0442\u0435 \u0437\u0430\u0440\u044f\u0434",
+    "\u043e\u0431\u043d\u043e\u0432\u0438\u043b\u0438 \u0441\u0442\u0430\u0432\u043a\u0443",
+    "\u0430\u043a\u0442\u0438\u0432\u043d\u043e \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0430\u0435\u043c \u0440\u0430\u0441\u0441\u043c\u0430\u0442\u0440\u0438\u0432\u0430\u0442\u044c \u0441\u043f\u0435\u0446\u0438\u0430\u043b\u0438\u0441\u0442\u043e\u0432",
+    "\u0431\u044b\u0441\u0442\u0440\u043e\u0435 \u0440\u0430\u0441\u0441\u043c\u043e\u0442\u0440\u0435\u043d\u0438\u0435 \u0438 \u0432\u044b\u0445\u043e\u0434 asap",
+    "\u043e\u0431\u0440\u0430\u0442\u0438\u0442\u0435 \u0432\u043d\u0438\u043c\u0430\u043d\u0438\u0435 \u043d\u0430 \u0437\u0430\u043f\u0440\u043e\u0441",
 ]
 
 _NOISE_VACANCY_TITLES = {
     "\u0438 \u0442\u0443\u0442",
     "\u0442\u0443\u0442 \u0442\u043e\u0436\u0435",
     "\u0436\u0434\u0443 \u043a\u0430\u043d\u0434\u0438\u0434\u0430\u0442\u043e\u0432",
+    "\u043a\u043e\u043b\u043b\u0435\u0433\u0438",
 }
 
 
@@ -361,6 +396,8 @@ def _looks_like_noise_vacancy(row: dict[str, Any]) -> bool:
 
     normalized_role = _normalize_noise_text(role_text)
     if normalized_role in _NOISE_VACANCY_TITLES:
+        return True
+    if normalized_role.startswith("коллеги, ") or normalized_role.startswith("всем "):
         return True
 
     has_meaningful_role = bool(canonical_role or role_text)
@@ -500,14 +537,14 @@ def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str
         _entity_select("vacancies", include_company=True)
         + """
         WHERE e.status <> 'hidden'
-        ORDER BY e.updated_at DESC
+        ORDER BY published_at DESC NULLS LAST, e.updated_at DESC
         LIMIT :limit OFFSET :offset
         """
     )
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "vacancy", "limit": limit, "offset": offset}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return [item for item in items if not _looks_like_noise_vacancy(item)]
+    return [item for item in items if _is_recent_vacancy(item) and not _looks_like_noise_vacancy(item)]
 
 
 def count_vacancies(engine) -> int:
@@ -515,13 +552,13 @@ def count_vacancies(engine) -> int:
         _entity_select("vacancies", include_company=True)
         + """
         WHERE e.status <> 'hidden'
-        ORDER BY e.updated_at DESC
+        ORDER BY published_at DESC NULLS LAST, e.updated_at DESC
         """
     )
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "vacancy"}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return len([item for item in items if not _looks_like_noise_vacancy(item)])
+    return len([item for item in items if _is_recent_vacancy(item) and not _looks_like_noise_vacancy(item)])
 
 
 def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
