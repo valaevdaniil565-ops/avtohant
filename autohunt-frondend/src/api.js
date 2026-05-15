@@ -266,8 +266,20 @@ function toDisplayStatus(value, fallback = "Активно") {
   return toReadableText(value) || fallback;
 }
 
+function sanitizeUrl(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+
+  const extracted = raw.match(/https?:\/\/[^\s"'<>]+/i)?.[0] ?? raw;
+  return extracted.replace(/[)\],.;:!?]+$/g, "");
+}
+
 function extractUrls(value) {
-  return Array.from(String(value ?? "").matchAll(/https?:\/\/\S+/gi)).map((match) => match[0]);
+  return Array.from(String(value ?? "").matchAll(/https?:\/\/\S+/gi))
+    .map((match) => sanitizeUrl(match[0]))
+    .filter(Boolean);
 }
 
 function isSpreadsheetUrl(value) {
@@ -289,7 +301,7 @@ function pickActualSpecialistUrl(...values) {
     return nonTelegram;
   }
   const explicit = values
-    .map((value) => String(value ?? "").trim())
+    .map((value) => sanitizeUrl(value))
     .find((value) => value && /^https?:\/\//i.test(value) && !isTelegramUrl(value));
   return explicit ?? "";
 }
@@ -317,7 +329,7 @@ function pickResumeUrl(...values) {
   }
 
   const explicit = values
-    .map((value) => String(value ?? "").trim())
+    .map((value) => sanitizeUrl(value))
     .find((value) => value && /^https?:\/\//i.test(value) && !isTelegramUrl(value) && !isSpreadsheetUrl(value));
 
   return explicit ?? "";
@@ -331,10 +343,25 @@ function pickSpreadsheetUrl(...values) {
   }
 
   const explicit = values
-    .map((value) => String(value ?? "").trim())
+    .map((value) => sanitizeUrl(value))
     .find((value) => value && /^https?:\/\//i.test(value) && isSpreadsheetUrl(value) && !isTelegramUrl(value));
 
   return explicit ?? "";
+}
+
+function pickVacancySourceUrl(...values) {
+  const urls = values.flatMap((value) => extractUrls(value));
+  const telegramUrl = urls.find((url) => isTelegramUrl(url));
+  if (telegramUrl) {
+    return telegramUrl;
+  }
+
+  const nonSpreadsheetUrl = urls.find((url) => !isSpreadsheetUrl(url));
+  if (nonSpreadsheetUrl) {
+    return nonSpreadsheetUrl;
+  }
+
+  return urls[0] ?? "";
 }
 
 function extractSpecialistCvUrl(sourceMeta, ...fallbackValues) {
@@ -357,6 +384,21 @@ function extractSpecialistTableUrl(sourceMeta, ...fallbackValues) {
     meta?.external_metadata?.source_url,
     meta?.table_url,
     meta?.sheet_url,
+    ...fallbackValues
+  );
+}
+
+function extractVacancySourceUrl(sourceMeta, ...fallbackValues) {
+  const meta = parseObjectLike(sourceMeta);
+  return pickVacancySourceUrl(
+    meta?.message_url,
+    meta?.external_metadata?.message_url,
+    meta?.external_url,
+    meta?.source_url,
+    meta?.external_metadata?.source_url,
+    meta?.table_url,
+    meta?.sheet_url,
+    meta?.source_display,
     ...fallbackValues
   );
 }
@@ -788,6 +830,7 @@ function normalizeLog(item) {
 
 function normalizeMatch(item) {
   if (item && !Array.isArray(item)) {
+    const vacancySourceMeta = parseObjectLike(item.vacancy_source_meta);
     const specialistSourceMeta = parseObjectLike(item.specialist_source_meta);
     const isOwnBenchMatch = Boolean(item.is_internal || item.is_own_bench_source || item.specialist?.is_internal || item.specialist?.is_own_bench_source);
     const source =
@@ -835,6 +878,13 @@ function normalizeMatch(item) {
       item.specialist_source_url,
       item.specialist_source_display
     ) || null;
+    const vacancySourceUrl = extractVacancySourceUrl(
+      vacancySourceMeta,
+      item.vacancy?.sourceUrl,
+      item.vacancy?.source_url,
+      item.vacancy_source_url,
+      item.vacancy_source_display
+    ) || null;
     const score = normalizeMatchScore(item.score ?? item.similarity_score ?? 0);
     const scoreComponents = parseObjectLike(item.score_components);
     const stackOverlap = toArray(scoreComponents.stack_overlap ?? item.stack_overlap ?? item.overlap);
@@ -857,7 +907,8 @@ function normalizeMatch(item) {
           grade: firstNonEmptyString(item.vacancy?.grade, item.vacancy_grade, EMPTY_INFO_TEXT),
           rate: firstNonEmptyString(vacancyRate, EMPTY_INFO_TEXT),
           location: firstNonEmptyString(item.vacancy?.location, item.vacancy_location, EMPTY_INFO_TEXT),
-        sourceUrl: item.vacancy?.sourceUrl ?? item.vacancy?.source_url ?? item.vacancy_source_url ?? item.source_url ?? null
+        sourceMeta: vacancySourceMeta,
+        sourceUrl: vacancySourceUrl
       },
       candidate: {
         name: specialistName,
