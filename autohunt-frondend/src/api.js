@@ -1,7 +1,6 @@
 ﻿import { benchItems, inboxItems, logs, matches, vacancies } from "./data";
 
-const DEV_DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
-const DEV_FALLBACK_API_BASE_URLS = ["http://127.0.0.1:8000", "http://127.0.0.1:8001"];
+const DEFAULT_API_BASE_URL = "/api";
 const EMPTY_INFO_TEXT = "нет информации в посте";
 
 function resolveApiBaseUrl() {
@@ -10,14 +9,7 @@ function resolveApiBaseUrl() {
     return explicitBaseUrl.replace(/\/+$/, "");
   }
 
-  if (typeof window !== "undefined") {
-    const { hostname } = window.location;
-    if (hostname === "127.0.0.1" || hostname === "localhost") {
-      return DEV_DEFAULT_API_BASE_URL;
-    }
-  }
-
-  return import.meta.env.DEV ? DEV_DEFAULT_API_BASE_URL : "";
+  return DEFAULT_API_BASE_URL;
 }
 
 const API_BASE_URL = resolveApiBaseUrl();
@@ -28,7 +20,7 @@ export function getApiBaseUrl() {
 }
 
 function buildUrl(path, params, baseUrl = API_BASE_URL) {
-  const base = path.startsWith("http") ? path : `${baseUrl}${path}`;
+  const base = path.startsWith("http") ? path : joinApiBaseUrlAndPath(baseUrl, path);
   const url = new URL(base, window.location.origin);
 
   if (params) {
@@ -49,11 +41,27 @@ function buildUrl(path, params, baseUrl = API_BASE_URL) {
   return url.toString();
 }
 
+function joinApiBaseUrlAndPath(baseUrl, path) {
+  const normalizedBaseUrl = String(baseUrl ?? "").trim().replace(/\/+$/, "");
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+
+  if (!normalizedBaseUrl) {
+    return normalizedPath;
+  }
+
+  const baseUsesApiPrefix = normalizedBaseUrl === "/api" || normalizedBaseUrl.endsWith("/api");
+  const pathUsesApiPrefix = normalizedPath === "/api" || normalizedPath.startsWith("/api/");
+
+  if (baseUsesApiPrefix && pathUsesApiPrefix) {
+    return `${normalizedBaseUrl}${normalizedPath.slice(4)}`;
+  }
+
+  return `${normalizedBaseUrl}${normalizedPath}`;
+}
+
 async function request(path, options = {}) {
   const { params, ...fetchOptions } = options;
-  const candidateBaseUrls = path.startsWith("http")
-    ? [""]
-    : Array.from(new Set([API_BASE_URL, ...DEV_FALLBACK_API_BASE_URLS].filter(Boolean)));
+  const candidateBaseUrls = path.startsWith("http") ? [""] : [API_BASE_URL];
   let lastError = null;
 
   for (const candidateBaseUrl of candidateBaseUrls) {
