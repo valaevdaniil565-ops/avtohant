@@ -26,6 +26,7 @@ from app.services.app_settings import (
 )
 from app.services.partner_companies import extract_partner_company_sources_from_sheet
 from app.services.audit_log import write_audit_event
+from app.services.telethon_proxy import get_telethon_proxy
 from app.services.telegram_http import telegram_get
 from app.use_cases import imports as import_use_cases
 from app.use_cases import matching as matching_use_cases
@@ -134,7 +135,12 @@ async def _resolve_telegram_channel_payload(payload: TelegramChannelUpsertReques
         raise HTTPException(status_code=400, detail="telegram_id_or_username_required")
 
     settings = CollectorSettings.load()
-    client = TelegramClient(settings.tg_session_name, settings.tg_api_id, settings.tg_api_hash)
+    client = TelegramClient(
+        settings.tg_session_name,
+        settings.tg_api_id,
+        settings.tg_api_hash,
+        proxy=get_telethon_proxy(),
+    )
     await client.connect()
     try:
         entity = await client.get_entity(username or telegram_id)

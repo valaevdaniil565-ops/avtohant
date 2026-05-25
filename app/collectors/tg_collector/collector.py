@@ -30,6 +30,7 @@ from .settings import Settings
 from app.bots import views
 from app.db.engine import make_engine
 from app.llm.pre_classifier import normalize_short_bench_line, pre_classify_bench_line, split_line_wise_bench_items
+from app.services.telethon_proxy import get_telethon_proxy
 from app.use_cases.jobs import enqueue_telegram_ingest
 
 log = logging.getLogger("tg_collector")
@@ -122,7 +123,12 @@ class TelethonCollector:
         self.s = settings
         self.engine: AsyncEngine = create_async_engine(self.s.database_url, pool_pre_ping=True)
         self.sync_engine: Engine = make_engine(self.s.database_url)
-        self.client = TelegramClient(self.s.tg_session_name, self.s.tg_api_id, self.s.tg_api_hash)
+        self.client = TelegramClient(
+            self.s.tg_session_name,
+            self.s.tg_api_id,
+            self.s.tg_api_hash,
+            proxy=get_telethon_proxy(),
+        )
 
         self._channels: list[ChannelRow] = []
 
