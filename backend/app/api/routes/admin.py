@@ -8,7 +8,6 @@ import re
 import uuid
 
 from fastapi import APIRouter, HTTPException
-import requests
 from sqlalchemy import text
 from telethon import TelegramClient
 
@@ -27,22 +26,25 @@ from app.services.app_settings import (
 )
 from app.services.partner_companies import extract_partner_company_sources_from_sheet
 from app.services.audit_log import write_audit_event
+from app.services.telegram_http import telegram_get
 from app.use_cases import imports as import_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases.dev_seed import seed_demo_data
 from app.use_cases.jobs import enqueue_own_bench_sync, enqueue_partner_companies_sync, get_job_counts
-from app.use_cases.entities import list_specialists, list_vacancies
+from app.use_cases.entities import _repair_text_value, list_specialists, list_vacancies
 from app.use_cases.own_bench import get_sync_status
 from app.use_cases.source_trace import list_recent_imports, list_recent_sources
 from backend.app.api.schemas import (
     AdminOverviewResponse,
     ExportSaveRequest,
     ExportSaveResponse,
+    FullRefreshResponse,
     ImportEntityRef,
     ImportJobAcceptedResponse,
     MatchingRebuildResponse,
     PartnerBenchSourceItem,
     PartnerBenchSourceListResponse,
+    VacancyStatusReconcileResponse,
     TelegramChannelItem,
     TelegramChannelListResponse,
     TelegramChannelUpsertRequest,
@@ -55,6 +57,45 @@ router = APIRouter()
 _EXPORTS_DIR = Path("C:/elm/autohant/exports")
 
 _TG_USERNAME_RE = re.compile(r"(?:https?://)?t\.me/(?P<username>[A-Za-z0-9_]{5,})/?", re.IGNORECASE)
+_VACANCY_CLOSED_MARKERS = (
+    "закрыт",
+    "закрыта",
+    "закрыто",
+    "закрыты",
+    "вакансия закрыта",
+    "позиция закрыта",
+    "closed",
+    "on hold",
+    "на стопе",
+    "неактуально",
+    "в архиве",
+)
+
+
+def _normalize_vacancy_text(value: object) -> str:
+    repaired = _repair_text_value(value)
+    base = repaired or str(value or "").strip()
+    return base.lower()
+
+
+def _looks_closed_vacancy(raw_text: object, source_meta: object) -> tuple[bool, str]:
+    normalized = _normalize_vacancy_text(raw_text)
+    if any(marker in normalized for marker in _VACANCY_CLOSED_MARKERS):
+        return True, "text_marker"
+
+    parsed_meta: dict[str, object] = {}
+    if isinstance(source_meta, dict):
+        parsed_meta = source_meta
+    else:
+        try:
+            parsed_meta = json.loads(str(source_meta or "").strip() or "{}")
+        except Exception:
+            parsed_meta = {}
+
+    if parsed_meta.get("closed_by_telegram_formatting") or parsed_meta.get("closure_signal"):
+        return True, str(parsed_meta.get("closure_signal") or "telegram_formatting")
+
+    return False, ""
 
 
 def _normalize_telegram_ref(value: str | None) -> str:
@@ -106,8 +147,9 @@ async def _resolve_telegram_channel_payload(payload: TelegramChannelUpsertReques
         bot_token = str(get_legacy_settings().BOT_TOKEN or "").strip()
         if bot_token:
             try:
-                response = requests.get(
-                    f"https://api.telegram.org/bot{bot_token}/getChat",
+                response = telegram_get(
+                    "getChat",
+                    bot_token,
                     params={"chat_id": f"@{username}"},
                     timeout=20,
                 )
@@ -199,6 +241,91 @@ def _load_counts(engine) -> dict[str, int]:
         "matches": int(row["matches"] or 0),
         "sources": int(row["sources"] or 0),
     }
+
+
+def _merge_hits_by_id(*hit_groups: list[dict[str, object]]) -> list[dict[str, object]]:
+    merged: dict[str, dict[str, object]] = {}
+    for hits in hit_groups:
+        for hit in hits:
+            hit_id = str(hit.get("id") or "").strip()
+            if hit_id and hit_id not in merged:
+                merged[hit_id] = dict(hit)
+    return list(merged.values())
+
+
+def _prune_stale_matches(engine) -> int:
+    query = text(
+        """
+        DELETE FROM matches m
+        USING vacancies v, specialists s
+        WHERE m.vacancy_id = v.id
+          AND m.specialist_id = s.id
+          AND (
+            v.status <> 'active'
+            OR s.status <> 'active'
+            OR (v.expires_at IS NOT NULL AND v.expires_at <= NOW())
+            OR COALESCE(
+              (
+                SELECT COALESCE(
+                  raw.message_date,
+                  NULLIF(src.source_meta ->> 'message_date', '')::timestamptz
+                )
+                FROM sources src
+                LEFT JOIN tg_messages_raw raw ON raw.message_url = src.message_url
+                WHERE src.entity_type = 'vacancy' AND src.entity_id = v.id
+                ORDER BY COALESCE(
+                  raw.message_date,
+                  NULLIF(src.source_meta ->> 'message_date', '')::timestamptz
+                ) DESC NULLS LAST,
+                src.created_at DESC
+                LIMIT 1
+              ),
+              v.created_at,
+              v.updated_at
+            ) < NOW() - INTERVAL '14 days'
+          )
+        """
+    )
+    with engine.begin() as connection:
+        result = connection.execute(query)
+    return int(result.rowcount or 0)
+
+
+def _rebuild_matching_now(engine, *, limit: int = 200) -> MatchingRebuildResponse:
+    specialists = list_specialists(engine, limit=5000, offset=0, bench_scope="all")
+    own_bench_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+    processed_vacancies = 0
+    updated_matches = 0
+    for vacancy in list_vacancies(engine, limit=max(1, min(limit, 5000)), offset=0):
+        query_emb = vacancy.get("embedding_text")
+        search_text = build_search_text(vacancy)
+        query_embedding = _parse_embedding_text(query_emb) if query_emb else None
+        vector_hits = matching_use_cases.search_specialists(
+            engine,
+            query_embedding,
+            search_text,
+            80,
+            own_bench_url=own_bench_url,
+            vector_dim=768,
+            vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
+        )
+
+        # Vector search is fast but can miss a valid person. The full active-bench
+        # pass below is the safety net before we write matches to the database.
+        candidate_pool = _merge_hits_by_id(vector_hits, specialists)
+        ranked_hits, _ = matching_use_cases.rank_specialist_hits(vacancy, candidate_pool)
+        ranked_hits = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
+        matching_use_cases.upsert_matches(engine, str(vacancy["id"]), ranked_hits[:20])
+        processed_vacancies += 1
+        updated_matches += len(ranked_hits[:20])
+
+    write_audit_event(
+        engine,
+        event_type="matching.rebuild",
+        entity_type="system",
+        payload={"processed_vacancies": processed_vacancies, "updated_matches": updated_matches},
+    )
+    return MatchingRebuildResponse(status="ok", processed_vacancies=processed_vacancies, updated_matches=updated_matches)
 
 
 @router.get("/overview", response_model=AdminOverviewResponse)
@@ -439,36 +566,148 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
 @router.post("/matching/rebuild", response_model=MatchingRebuildResponse)
 def rebuild_matching(limit: int = 200) -> MatchingRebuildResponse:
     engine = get_engine()
-    specialists = list_specialists(engine, limit=5000, offset=0, bench_scope="all")
-    processed_vacancies = 0
-    updated_matches = 0
-    for vacancy in list_vacancies(engine, limit=max(1, min(limit, 1000)), offset=0):
-        query_emb = vacancy.get("embedding_text")
-        search_text = build_search_text(vacancy)
-        query_embedding = _parse_embedding_text(query_emb) if query_emb else None
-        hits = matching_use_cases.search_specialists(
+    return _rebuild_matching_now(engine, limit=limit)
+
+
+@router.post("/refresh/full", response_model=FullRefreshResponse)
+def refresh_full(limit: int = 500) -> FullRefreshResponse:
+    engine = get_engine()
+    errors: list[str] = []
+    own_bench_job_id: str | None = None
+    partner_sync_job_id: str | None = None
+    telegram_selected_messages = 0
+    telegram_imported_vacancies = 0
+    closed_vacancies = 0
+
+    try:
+        telegram_result = import_telegram_vacancies(limit=min(max(1, limit), 1000))
+        telegram_selected_messages = int(telegram_result.selected_messages or 0)
+        telegram_imported_vacancies = int(telegram_result.imported_vacancies or 0)
+        errors.extend(telegram_result.errors[:20])
+    except Exception as exc:
+        errors.append(f"telegram_import_failed: {exc}")
+
+    try:
+        reconcile_result = reconcile_vacancy_statuses(limit=5000)
+        closed_vacancies = int(reconcile_result.closed_vacancies or 0)
+    except Exception as exc:
+        errors.append(f"vacancy_reconcile_failed: {exc}")
+
+    try:
+        source_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+        if source_url:
+            job = enqueue_own_bench_sync(engine, source_url=source_url, reason="full_refresh")
+            own_bench_job_id = job.id
+    except Exception as exc:
+        errors.append(f"own_bench_sync_enqueue_failed: {exc}")
+
+    try:
+        source_url = get_effective_setting(
             engine,
-            query_embedding,
-            search_text,
-            20,
-            own_bench_url=str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip(),
-            vector_dim=768,
-            vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
+            PARTNER_COMPANIES_SOURCE_URL_KEY,
+            "PARTNER_COMPANIES_SOURCE_URL",
+            PARTNER_COMPANIES_REGISTRY_DEFAULT_URL,
         )
-        ranked_hits, _ = matching_use_cases.rank_specialist_hits(vacancy, hits)
-        if not ranked_hits:
-            ranked_hits = _fallback_rank_specialists(vacancy, specialists)
-        matching_use_cases.upsert_matches(engine, str(vacancy["id"]), ranked_hits)
-        processed_vacancies += 1
-        updated_matches += len(ranked_hits)
+        source_urls = get_json_list_setting(engine, PARTNER_BENCH_SOURCE_URLS_KEY)
+        if source_url:
+            job = enqueue_partner_companies_sync(engine, source_url=source_url, source_urls=source_urls, reason="full_refresh")
+            partner_sync_job_id = job.id
+    except Exception as exc:
+        errors.append(f"partner_sync_enqueue_failed: {exc}")
+
+    stale_matches_removed = _prune_stale_matches(engine)
+    rebuild_result = _rebuild_matching_now(engine, limit=limit)
 
     write_audit_event(
         engine,
-        event_type="matching.rebuild",
+        event_type="project.full_refresh",
         entity_type="system",
-        payload={"processed_vacancies": processed_vacancies, "updated_matches": updated_matches},
+        payload={
+            "telegram_selected_messages": telegram_selected_messages,
+            "telegram_imported_vacancies": telegram_imported_vacancies,
+            "closed_vacancies": closed_vacancies,
+            "stale_matches_removed": stale_matches_removed,
+            "processed_vacancies": rebuild_result.processed_vacancies,
+            "updated_matches": rebuild_result.updated_matches,
+            "own_bench_job_id": own_bench_job_id,
+            "partner_sync_job_id": partner_sync_job_id,
+            "errors": errors[:20],
+        },
     )
-    return MatchingRebuildResponse(status="ok", processed_vacancies=processed_vacancies, updated_matches=updated_matches)
+    return FullRefreshResponse(
+        status="ok" if not errors else "partial",
+        telegram_selected_messages=telegram_selected_messages,
+        telegram_imported_vacancies=telegram_imported_vacancies,
+        closed_vacancies=closed_vacancies,
+        stale_matches_removed=stale_matches_removed,
+        processed_vacancies=rebuild_result.processed_vacancies,
+        updated_matches=rebuild_result.updated_matches,
+        own_bench_job_id=own_bench_job_id,
+        partner_sync_job_id=partner_sync_job_id,
+        errors=errors[:20],
+    )
+
+
+@router.post("/vacancies/reconcile-statuses", response_model=VacancyStatusReconcileResponse)
+def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileResponse:
+    engine = get_engine()
+    query = text(
+        """
+        SELECT
+          v.id,
+          v.status,
+          v.original_text,
+          s.raw_text,
+          s.source_meta
+        FROM vacancies v
+        LEFT JOIN LATERAL (
+          SELECT raw_text, source_meta
+          FROM sources s
+          WHERE s.entity_type = 'vacancy' AND s.entity_id = v.id
+          ORDER BY s.created_at DESC
+          LIMIT 1
+        ) s ON TRUE
+        WHERE v.status <> 'hidden'
+        ORDER BY v.updated_at DESC
+        LIMIT :limit
+        """
+    )
+    processed_vacancies = 0
+    closed_vacancies = 0
+    with engine.begin() as connection:
+        rows = connection.execute(query, {"limit": max(1, min(limit, 5000))}).mappings().all()
+        for row in rows:
+            processed_vacancies += 1
+            raw_text = row.get("raw_text") or row.get("original_text") or ""
+            should_close, close_reason = _looks_closed_vacancy(raw_text, row.get("source_meta"))
+            if not should_close:
+                continue
+            connection.execute(
+                text(
+                    """
+                    UPDATE vacancies
+                    SET status = 'closed',
+                        close_reason = COALESCE(NULLIF(:close_reason, ''), close_reason),
+                        closed_at = COALESCE(closed_at, NOW()),
+                        updated_at = NOW()
+                    WHERE id = CAST(:vacancy_id AS uuid)
+                    """
+                ),
+                {"vacancy_id": str(row["id"]), "close_reason": close_reason},
+            )
+            closed_vacancies += 1
+
+    write_audit_event(
+        engine,
+        event_type="vacancies.reconcile_statuses",
+        entity_type="system",
+        payload={"processed_vacancies": processed_vacancies, "closed_vacancies": closed_vacancies},
+    )
+    return VacancyStatusReconcileResponse(
+        status="ok",
+        processed_vacancies=processed_vacancies,
+        closed_vacancies=closed_vacancies,
+    )
 
 
 @router.post("/exports/save-csv", response_model=ExportSaveResponse)
