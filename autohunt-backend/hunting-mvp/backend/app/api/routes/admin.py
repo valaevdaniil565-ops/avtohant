@@ -8,7 +8,6 @@ import re
 import uuid
 
 from fastapi import APIRouter, HTTPException
-import requests
 from sqlalchemy import text
 from telethon import TelegramClient
 
@@ -27,6 +26,7 @@ from app.services.app_settings import (
 )
 from app.services.partner_companies import extract_partner_company_sources_from_sheet
 from app.services.audit_log import write_audit_event
+from app.services.telegram_http import telegram_get
 from app.use_cases import imports as import_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases.dev_seed import seed_demo_data
@@ -147,8 +147,9 @@ async def _resolve_telegram_channel_payload(payload: TelegramChannelUpsertReques
         bot_token = str(get_legacy_settings().BOT_TOKEN or "").strip()
         if bot_token:
             try:
-                response = requests.get(
-                    f"https://api.telegram.org/bot{bot_token}/getChat",
+                response = telegram_get(
+                    "getChat",
+                    bot_token,
                     params={"chat_id": f"@{username}"},
                     timeout=20,
                 )
