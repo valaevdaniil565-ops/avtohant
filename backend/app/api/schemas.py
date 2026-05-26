@@ -472,6 +472,12 @@ class FullRefreshResponse(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class VacancyStatusReconcileResponse(BaseModel):
+    status: str
+    processed_vacancies: int = 0
+    closed_vacancies: int = 0
+
+
 class PartnerBenchSourceItem(BaseModel):
     name: str
     source_url: str
