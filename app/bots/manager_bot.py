@@ -80,6 +80,7 @@ from app.services.own_specialists import (
     ensure_own_specialists_registry_table,
     sync_own_specialists_registry,
 )
+from app.utils.telegram_proxy import get_telegram_proxy_url
 from app.use_cases import digest as digest_use_cases
 from app.use_cases import exporting as exporting_use_cases
 from app.use_cases import extraction as extraction_use_cases
@@ -3787,7 +3788,7 @@ def build_app() -> Application:
         notify_trigger_chat_ids = {notify_trigger_chat_id}
     digest_chat_ids = parse_ids(os.getenv("DIGEST_CHAT_IDS", "")) or set(allowed_ids)
 
-    app = (
+    builder = (
         ApplicationBuilder()
         .token(token)
         .connect_timeout(30)
@@ -3796,8 +3797,13 @@ def build_app() -> Application:
         .pool_timeout(30)
         .post_init(on_startup)
         .post_shutdown(on_shutdown)
-        .build()
     )
+    telegram_proxy_url = get_telegram_proxy_url()
+    if telegram_proxy_url:
+        builder = builder.proxy(telegram_proxy_url).get_updates_proxy(telegram_proxy_url)
+        log.info("Telegram Bot API proxy is enabled for manager bot.")
+
+    app = builder.build()
     app.bot_data["allowed_ids"] = allowed_ids
     app.bot_data["engine"] = engine
     app.bot_data["ollama"] = oll

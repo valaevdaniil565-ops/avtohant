@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+import requests
 from sqlalchemy import text
 
 from app.bots import views
@@ -37,7 +38,7 @@ from app.services.partner_companies import (
     extract_partner_company_sources_from_sheet,
     upsert_partner_company_mentions,
 )
-from app.services.telegram_http import telegram_post
+from app.utils.telegram_proxy import get_telegram_requests_proxies
 from app.use_cases import digest as digest_use_cases
 from app.use_cases import imports as import_use_cases
 from app.use_cases import own_bench as own_bench_use_cases
@@ -347,15 +348,16 @@ def fail_job(engine, job_id: str, *, error: str, retryable: bool = True) -> None
 
 
 def _telegram_send_html(token: str, chat_id: int, html_text: str) -> None:
-    response = telegram_post(
-        "sendMessage",
-        token,
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    response = requests.post(
+        url,
         json={
             "chat_id": chat_id,
             "text": html_text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         },
+        proxies=get_telegram_requests_proxies(),
         timeout=30,
     )
     if response.status_code >= 400:

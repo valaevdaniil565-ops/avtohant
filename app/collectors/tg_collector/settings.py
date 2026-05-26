@@ -74,7 +74,7 @@ class Settings:
 
         api_id = int(os.getenv("TG_API_ID", "").strip() or "0")
         api_hash = os.getenv("TG_API_HASH", "").strip()
-        session_name = os.getenv("TG_SESSION_NAME", "storage/sessions/collector").strip()
+        session_name = (os.getenv("TG_SESSION_NAME") or os.getenv("TG_SESSION") or "storage/sessions/collector").strip()
 
         db_url = os.getenv("DATABASE_URL", "").strip()
 

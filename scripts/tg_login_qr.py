@@ -19,7 +19,7 @@ async def main():
     api_id = int(os.getenv("TG_API_ID", "0"))
     api_hash = os.getenv("TG_API_HASH", "").strip()
     session_name = ensure_session_dir(
-        os.getenv("TG_SESSION_NAME", "storage/sessions/collector").strip()
+        (os.getenv("TG_SESSION_NAME") or os.getenv("TG_SESSION") or "storage/sessions/collector").strip()
     )
 
     if not api_id or not api_hash:

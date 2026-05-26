@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import csv
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
+import sys
 import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException
+import requests
 from sqlalchemy import text
 from telethon import TelegramClient
 
 from app.config import get_settings as get_legacy_settings
 from app.db.repo import build_search_text
-from app.collectors.tg_collector.collector import _botapi_channel_id_from_telethon_entity_id
+from app.collectors.tg_collector.collector import TelethonCollector, _botapi_channel_id_from_telethon_entity_id
+from app.collectors.tg_collector.db import ensure_schema
 from app.collectors.tg_collector.settings import Settings as CollectorSettings
 from app.services.app_settings import (
     OWN_BENCH_SOURCE_URL_KEY,
@@ -26,8 +30,7 @@ from app.services.app_settings import (
 )
 from app.services.partner_companies import extract_partner_company_sources_from_sheet
 from app.services.audit_log import write_audit_event
-from app.services.telethon_proxy import get_telethon_proxy
-from app.services.telegram_http import telegram_get
+from app.utils.telegram_proxy import get_telegram_requests_proxies
 from app.use_cases import imports as import_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases.dev_seed import seed_demo_data
@@ -65,6 +68,7 @@ _VACANCY_CLOSED_MARKERS = (
     "закрыты",
     "вакансия закрыта",
     "позиция закрыта",
+    "продолжаем поиск кандидатов",
     "closed",
     "on hold",
     "на стопе",
@@ -73,13 +77,72 @@ _VACANCY_CLOSED_MARKERS = (
 )
 
 
+def _run_async_compatible(coro):
+    if sys.platform.startswith("win") and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    return asyncio.run(coro)
+
+
 def _normalize_vacancy_text(value: object) -> str:
     repaired = _repair_text_value(value)
     base = repaired or str(value or "").strip()
     return base.lower()
 
 
-def _looks_closed_vacancy(raw_text: object, source_meta: object) -> tuple[bool, str]:
+def _extract_struck_segments(raw_text: str, raw_entities: object) -> list[tuple[int, str]]:
+    if not raw_text or not raw_entities:
+        return []
+    entities = raw_entities
+    if isinstance(raw_entities, str):
+        try:
+            entities = json.loads(raw_entities)
+        except Exception:
+            return []
+    if not isinstance(entities, list):
+        return []
+
+    struck: list[tuple[int, str]] = []
+    for entity in entities:
+        if not isinstance(entity, dict):
+            continue
+        entity_type = str(entity.get("_") or entity.get("type") or "").strip().lower()
+        if "strike" not in entity_type:
+            continue
+        try:
+            offset = int(entity.get("offset") or 0)
+            length = int(entity.get("length") or 0)
+        except Exception:
+            continue
+        if length <= 0:
+            continue
+        segment = raw_text[offset : offset + length].strip()
+        if segment:
+            struck.append((offset, segment))
+    return struck
+
+
+def _looks_closed_by_strikethrough(raw_text: object, raw_entities: object) -> tuple[bool, str]:
+    text_value = str(raw_text or "")
+    struck = _extract_struck_segments(text_value, raw_entities)
+    if not struck:
+        return False, ""
+
+    total_struck_chars = sum(len(segment) for _, segment in struck)
+    combined = _normalize_vacancy_text("\n".join(segment for _, segment in struck))
+    if any(marker in combined for marker in _VACANCY_CLOSED_MARKERS):
+        return True, "telegram_strikethrough:closed_marker"
+    if any(offset <= 220 and len(segment) >= 8 for offset, segment in struck):
+        return True, "telegram_strikethrough:header"
+    if total_struck_chars >= 30:
+        return True, "telegram_strikethrough:length"
+    return False, ""
+
+
+def _looks_closed_vacancy(raw_text: object, source_meta: object, raw_entities: object = None) -> tuple[bool, str]:
+    struck_closed, struck_reason = _looks_closed_by_strikethrough(raw_text, raw_entities)
+    if struck_closed:
+        return True, struck_reason
+
     normalized = _normalize_vacancy_text(raw_text)
     if any(marker in normalized for marker in _VACANCY_CLOSED_MARKERS):
         return True, "text_marker"
@@ -135,12 +198,7 @@ async def _resolve_telegram_channel_payload(payload: TelegramChannelUpsertReques
         raise HTTPException(status_code=400, detail="telegram_id_or_username_required")
 
     settings = CollectorSettings.load()
-    client = TelegramClient(
-        settings.tg_session_name,
-        settings.tg_api_id,
-        settings.tg_api_hash,
-        proxy=get_telethon_proxy(),
-    )
+    client = TelegramClient(settings.tg_session_name, settings.tg_api_id, settings.tg_api_hash)
     await client.connect()
     try:
         entity = await client.get_entity(username or telegram_id)
@@ -153,10 +211,10 @@ async def _resolve_telegram_channel_payload(payload: TelegramChannelUpsertReques
         bot_token = str(get_legacy_settings().BOT_TOKEN or "").strip()
         if bot_token:
             try:
-                response = telegram_get(
-                    "getChat",
-                    bot_token,
+                response = requests.get(
+                    f"https://api.telegram.org/bot{bot_token}/getChat",
                     params={"chat_id": f"@{username}"},
+                    proxies=get_telegram_requests_proxies(),
                     timeout=20,
                 )
                 payload_json = response.json() if response.content else {}
@@ -259,6 +317,66 @@ def _merge_hits_by_id(*hit_groups: list[dict[str, object]]) -> list[dict[str, ob
     return list(merged.values())
 
 
+def _stack_values_for_filter(item: dict[str, object]) -> list[str]:
+    raw_stack = item.get("stack") or []
+    if isinstance(raw_stack, str):
+        raw_stack = [raw_stack]
+    values = [str(item.get("role") or ""), str(item.get("description") or ""), str(item.get("original_text") or "")]
+    values.extend(str(value or "") for value in raw_stack if str(value or "").strip())
+    return values
+
+
+def _profile_for_filter(item: dict[str, object], *, entity_kind: str) -> dict[str, list[str]]:
+    return matching_use_cases._build_stack_profile(item, entity_kind=entity_kind)  # type: ignore[attr-defined]
+
+
+def _candidate_passes_fast_filter(
+    vacancy: dict[str, object],
+    specialist: dict[str, object],
+    vacancy_profile: dict[str, list[str]],
+    specialist_profile: dict[str, list[str]],
+) -> bool:
+    vacancy_primary = {value for value in (vacancy_profile.get("primary") or []) if value and not str(value).startswith("profile_")}
+    specialist_primary = {value for value in (specialist_profile.get("primary") or []) if value and not str(value).startswith("profile_")}
+    if vacancy_primary and specialist_primary:
+        if vacancy_primary & specialist_primary:
+            return True
+        role_family = getattr(matching_use_cases, "_PRIMARY_ROLE_FAMILY", {})
+        vacancy_families = {role_family.get(value) for value in vacancy_primary}
+        specialist_families = {role_family.get(value) for value in specialist_primary}
+        if (vacancy_families - {None}) & (specialist_families - {None}):
+            return True
+
+    vacancy_terms = {
+        str(value).strip().lower()
+        for value in _stack_values_for_filter(vacancy)
+        if len(str(value).strip()) >= 3
+    }
+    if not vacancy_terms:
+        return False
+    specialist_text = " ".join(_stack_values_for_filter(specialist)).lower()
+    return any(term in specialist_text for term in vacancy_terms)
+
+
+def _select_matching_candidates(
+    vacancy: dict[str, object],
+    vector_hits: list[dict[str, object]],
+    specialists: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    vector_ids = {str(hit.get("id") or "") for hit in vector_hits}
+    vacancy_profile = _profile_for_filter(vacancy, entity_kind="VACANCY")
+    candidates: list[dict[str, object]] = []
+    for specialist in specialists:
+        specialist_id = str(specialist.get("id") or "")
+        specialist_profile = specialist.get("_fast_match_profile")
+        if not isinstance(specialist_profile, dict):
+            specialist_profile = _profile_for_filter(specialist, entity_kind="BENCH")
+            specialist["_fast_match_profile"] = specialist_profile
+        if specialist_id in vector_ids or _candidate_passes_fast_filter(vacancy, specialist, vacancy_profile, specialist_profile):
+            candidates.append(specialist)
+    return _merge_hits_by_id(vector_hits, candidates)
+
+
 def _prune_stale_matches(engine) -> int:
     query = text(
         """
@@ -297,12 +415,56 @@ def _prune_stale_matches(engine) -> int:
     return int(result.rowcount or 0)
 
 
-def _rebuild_matching_now(engine, *, limit: int = 200) -> MatchingRebuildResponse:
-    specialists = list_specialists(engine, limit=5000, offset=0, bench_scope="all")
+FULL_REFRESH_LIMIT = 5000
+TELEGRAM_REFRESH_BACKFILL_LIMIT = 100
+TELEGRAM_REFRESH_BACKFILL_TIMEOUT_SEC = 45
+TELEGRAM_REFRESH_IMPORT_LIMIT = 120
+
+
+def _is_archive_channel_title(title: object, username: object = "", source_kind: object = "") -> bool:
+    haystack = " ".join(str(value or "") for value in (title, username, source_kind))
+    repaired = _repair_text_value(haystack)
+    normalized = f"{haystack} {repaired}".lower()
+    return "архив" in normalized or "archive" in normalized
+
+
+async def _backfill_telegram_sources_once(limit: int = 1000) -> dict[str, int]:
+    settings = CollectorSettings.load()
+    settings = replace(
+        settings,
+        backfill_enabled=True,
+        backfill_limit=max(1, min(limit, TELEGRAM_REFRESH_BACKFILL_LIMIT)),
+        backfill_days=max(int(settings.backfill_days or 0), 14),
+    )
+    collector = TelethonCollector(settings)
+    saved_messages = 0
+    channels_count = 0
+    try:
+        await ensure_schema(collector.engine)
+        await collector.client.start()
+        await collector._init_forwarder_if_needed()
+        await collector._init_archive_if_needed()
+        channels, _ = await collector._load_all_channel_dialogs()
+        channels = [
+            channel
+            for channel in channels
+            if not _is_archive_channel_title(channel.title, channel.username, channel.source_kind)
+        ]
+        channels_count = len(channels)
+        for channel in channels:
+            saved_messages += await collector._backfill_channel(channel)
+    finally:
+        await collector.close()
+    return {"channels": channels_count, "saved_messages": saved_messages}
+
+
+def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> MatchingRebuildResponse:
     own_bench_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+    specialists = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=own_bench_url)
     processed_vacancies = 0
     updated_matches = 0
-    for vacancy in list_vacancies(engine, limit=max(1, min(limit, 5000)), offset=0):
+    effective_limit = FULL_REFRESH_LIMIT if limit <= 0 else max(1, min(limit, FULL_REFRESH_LIMIT))
+    for vacancy in list_vacancies(engine, limit=effective_limit, offset=0):
         query_emb = vacancy.get("embedding_text")
         search_text = build_search_text(vacancy)
         query_embedding = _parse_embedding_text(query_emb) if query_emb else None
@@ -316,22 +478,99 @@ def _rebuild_matching_now(engine, *, limit: int = 200) -> MatchingRebuildRespons
             vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
         )
 
-        # Vector search is fast but can miss a valid person. The full active-bench
-        # pass below is the safety net before we write matches to the database.
-        candidate_pool = _merge_hits_by_id(vector_hits, specialists)
+        # Vector search is fast but can miss a valid person. The catalog/stack
+        # prefilter keeps the safety net, but avoids comparing every vacancy with
+        # every unrelated specialist on every full refresh.
+        candidate_pool = _select_matching_candidates(vacancy, vector_hits, specialists)
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(vacancy, candidate_pool)
         ranked_hits = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
-        matching_use_cases.upsert_matches(engine, str(vacancy["id"]), ranked_hits[:20])
+        matching_use_cases.upsert_matches(engine, str(vacancy["id"]), ranked_hits)
         processed_vacancies += 1
-        updated_matches += len(ranked_hits[:20])
+        updated_matches += len(ranked_hits)
 
     write_audit_event(
         engine,
         event_type="matching.rebuild",
         entity_type="system",
-        payload={"processed_vacancies": processed_vacancies, "updated_matches": updated_matches},
+        payload={"processed_vacancies": processed_vacancies, "updated_matches": updated_matches, "limit": effective_limit},
     )
     return MatchingRebuildResponse(status="ok", processed_vacancies=processed_vacancies, updated_matches=updated_matches)
+
+
+def _rebuild_matching_background(limit: int = FULL_REFRESH_LIMIT) -> None:
+    engine = get_engine()
+    try:
+        _rebuild_matching_now(engine, limit=limit)
+    except Exception as exc:
+        write_audit_event(
+            engine,
+            event_type="matching.rebuild_background_failed",
+            entity_type="system",
+            payload={"limit": limit, "error": str(exc)},
+        )
+
+
+def _run_full_refresh_background(limit: int = FULL_REFRESH_LIMIT) -> None:
+    engine = get_engine()
+    errors: list[str] = []
+    telegram_backfill_channels = 0
+    telegram_backfill_saved_messages = 0
+    telegram_selected_messages = 0
+    telegram_imported_vacancies = 0
+    closed_vacancies = 0
+    stale_matches_removed = 0
+    rebuild_result = MatchingRebuildResponse(status="skipped")
+
+    try:
+        backfill_result = _run_async_compatible(
+            asyncio.wait_for(
+                _backfill_telegram_sources_once(limit=TELEGRAM_REFRESH_BACKFILL_LIMIT),
+                timeout=TELEGRAM_REFRESH_BACKFILL_TIMEOUT_SEC,
+            )
+        )
+        telegram_backfill_channels = int(backfill_result.get("channels") or 0)
+        telegram_backfill_saved_messages = int(backfill_result.get("saved_messages") or 0)
+    except asyncio.TimeoutError:
+        errors.append(f"telegram_backfill_timeout: Telegram did not respond within {TELEGRAM_REFRESH_BACKFILL_TIMEOUT_SEC}s")
+    except Exception as exc:
+        errors.append(f"telegram_backfill_failed: {exc}")
+
+    try:
+        telegram_result = import_telegram_vacancies(limit=TELEGRAM_REFRESH_IMPORT_LIMIT)
+        telegram_selected_messages = int(telegram_result.selected_messages or 0)
+        telegram_imported_vacancies = int(telegram_result.imported_vacancies or 0)
+        errors.extend(telegram_result.errors[:20])
+    except Exception as exc:
+        errors.append(f"telegram_import_failed: {exc}")
+
+    try:
+        reconcile_result = reconcile_vacancy_statuses(limit=5000)
+        closed_vacancies = int(reconcile_result.closed_vacancies or 0)
+    except Exception as exc:
+        errors.append(f"vacancy_reconcile_failed: {exc}")
+
+    try:
+        stale_matches_removed = _prune_stale_matches(engine)
+        rebuild_result = _rebuild_matching_now(engine, limit=limit)
+    except Exception as exc:
+        errors.append(f"matching_rebuild_failed: {exc}")
+
+    write_audit_event(
+        engine,
+        event_type="project.full_refresh.background_finished",
+        entity_type="system",
+        payload={
+            "telegram_selected_messages": telegram_selected_messages,
+            "telegram_backfill_channels": telegram_backfill_channels,
+            "telegram_backfill_saved_messages": telegram_backfill_saved_messages,
+            "telegram_imported_vacancies": telegram_imported_vacancies,
+            "closed_vacancies": closed_vacancies,
+            "stale_matches_removed": stale_matches_removed,
+            "processed_vacancies": rebuild_result.processed_vacancies,
+            "updated_matches": rebuild_result.updated_matches,
+            "errors": errors[:20],
+        },
+    )
 
 
 @router.get("/overview", response_model=AdminOverviewResponse)
@@ -440,7 +679,7 @@ def list_telegram_channels() -> TelegramChannelListResponse:
 @router.post("/telegram/channels", response_model=TelegramChannelItem)
 def upsert_telegram_channel(payload: TelegramChannelUpsertRequest) -> TelegramChannelItem:
     engine = get_engine()
-    resolved_payload = asyncio.run(_resolve_telegram_channel_payload(payload))
+    resolved_payload = _run_async_compatible(_resolve_telegram_channel_payload(payload))
     query = text(
         """
         INSERT INTO channels(telegram_id, title, username, source_kind, is_active, last_message_id)
@@ -485,13 +724,16 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
           raw.edited_at,
           raw.message_url,
           raw.raw_text,
+          raw.raw_entities,
           raw.attachment_path,
           raw.attachment_type,
           ch.source_kind
         FROM tg_messages_raw raw
         JOIN channels ch ON ch.telegram_id = raw.channel_id
         WHERE ch.is_active = TRUE
-          AND COALESCE(ch.source_kind, 'chat') = 'vacancy'
+          AND COALESCE(ch.source_kind, '') <> 'archive'
+          AND LOWER(COALESCE(ch.title, '')) NOT LIKE '%archive%'
+          AND LOWER(COALESCE(ch.title, '')) NOT LIKE '%архив%'
           AND NOT EXISTS (
             SELECT 1
             FROM sources s
@@ -510,7 +752,7 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
         """
     )
     with engine.begin() as connection:
-        rows = connection.execute(query, {"limit": max(1, min(limit, 1000))}).mappings().all()
+        rows = connection.execute(query, {"limit": max(1, min(limit, FULL_REFRESH_LIMIT))}).mappings().all()
 
     imported_vacancies = 0
     skipped = 0
@@ -519,27 +761,32 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
     entity_refs: list[ImportEntityRef] = []
 
     for row in rows:
-        summary = import_use_cases.process_telegram_import(
-            f"telegram_sync_{uuid.uuid4().hex[:12]}",
-            engine=engine,
-            repo=repo,
-            ollama=ollama,
-            source_fetcher=source_fetcher,
-            payload={
-                "channel_id": row["channel_id"],
-                "message_id": row["message_id"],
-                "chat_title": row["chat_title"],
-                "sender_id": row["sender_id"],
-                "sender_name": row["sender_name"],
-                "message_date": row["message_date"],
-                "edited_at": row["edited_at"],
-                "message_url": row["message_url"],
-                "raw_text": row["raw_text"],
-                "attachment_path": row["attachment_path"],
-                "attachment_mime_type": row["attachment_type"],
-                "source_kind": row["source_kind"],
-            },
-        )
+        try:
+            summary = import_use_cases.process_telegram_import(
+                f"telegram_sync_{uuid.uuid4().hex[:12]}",
+                engine=engine,
+                repo=repo,
+                ollama=ollama,
+                source_fetcher=source_fetcher,
+                payload={
+                    "channel_id": row["channel_id"],
+                    "message_id": row["message_id"],
+                    "chat_title": row["chat_title"],
+                    "sender_id": row["sender_id"],
+                    "sender_name": row["sender_name"],
+                    "message_date": row["message_date"],
+                    "edited_at": row["edited_at"],
+                    "message_url": row["message_url"],
+                    "raw_text": row["raw_text"],
+                    "raw_entities": row["raw_entities"],
+                    "attachment_path": row["attachment_path"],
+                    "attachment_mime_type": row["attachment_type"],
+                    "source_kind": row["source_kind"],
+                },
+            )
+        except Exception as exc:
+            errors.append(f"telegram_message_import_failed:{row['message_url'] or row['message_id']}: {exc}")
+            continue
         imported_vacancies += summary.vacancies
         skipped += summary.skipped
         hidden += summary.hidden
@@ -570,40 +817,23 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
 
 
 @router.post("/matching/rebuild", response_model=MatchingRebuildResponse)
-def rebuild_matching(limit: int = 200) -> MatchingRebuildResponse:
+def rebuild_matching(limit: int = FULL_REFRESH_LIMIT) -> MatchingRebuildResponse:
     engine = get_engine()
+    _prune_stale_matches(engine)
     return _rebuild_matching_now(engine, limit=limit)
 
 
 @router.post("/refresh/full", response_model=FullRefreshResponse)
-def refresh_full(limit: int = 500) -> FullRefreshResponse:
+def refresh_full(background_tasks: BackgroundTasks, limit: int = FULL_REFRESH_LIMIT) -> FullRefreshResponse:
     engine = get_engine()
     errors: list[str] = []
     own_bench_job_id: str | None = None
     partner_sync_job_id: str | None = None
-    telegram_selected_messages = 0
-    telegram_imported_vacancies = 0
-    closed_vacancies = 0
-
-    try:
-        telegram_result = import_telegram_vacancies(limit=min(max(1, limit), 1000))
-        telegram_selected_messages = int(telegram_result.selected_messages or 0)
-        telegram_imported_vacancies = int(telegram_result.imported_vacancies or 0)
-        errors.extend(telegram_result.errors[:20])
-    except Exception as exc:
-        errors.append(f"telegram_import_failed: {exc}")
-
-    try:
-        reconcile_result = reconcile_vacancy_statuses(limit=5000)
-        closed_vacancies = int(reconcile_result.closed_vacancies or 0)
-    except Exception as exc:
-        errors.append(f"vacancy_reconcile_failed: {exc}")
 
     try:
         source_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
         if source_url:
-            job = enqueue_own_bench_sync(engine, source_url=source_url, reason="full_refresh")
-            own_bench_job_id = job.id
+            own_bench_job_id = enqueue_own_bench_sync(engine, source_url=source_url, reason="full_refresh").id
     except Exception as exc:
         errors.append(f"own_bench_sync_enqueue_failed: {exc}")
 
@@ -616,25 +846,17 @@ def refresh_full(limit: int = 500) -> FullRefreshResponse:
         )
         source_urls = get_json_list_setting(engine, PARTNER_BENCH_SOURCE_URLS_KEY)
         if source_url:
-            job = enqueue_partner_companies_sync(engine, source_url=source_url, source_urls=source_urls, reason="full_refresh")
-            partner_sync_job_id = job.id
+            partner_sync_job_id = enqueue_partner_companies_sync(engine, source_url=source_url, source_urls=source_urls, reason="full_refresh").id
     except Exception as exc:
         errors.append(f"partner_sync_enqueue_failed: {exc}")
 
-    stale_matches_removed = _prune_stale_matches(engine)
-    rebuild_result = _rebuild_matching_now(engine, limit=limit)
+    background_tasks.add_task(_run_full_refresh_background, limit)
 
     write_audit_event(
         engine,
-        event_type="project.full_refresh",
+        event_type="project.full_refresh.enqueued",
         entity_type="system",
         payload={
-            "telegram_selected_messages": telegram_selected_messages,
-            "telegram_imported_vacancies": telegram_imported_vacancies,
-            "closed_vacancies": closed_vacancies,
-            "stale_matches_removed": stale_matches_removed,
-            "processed_vacancies": rebuild_result.processed_vacancies,
-            "updated_matches": rebuild_result.updated_matches,
             "own_bench_job_id": own_bench_job_id,
             "partner_sync_job_id": partner_sync_job_id,
             "errors": errors[:20],
@@ -642,12 +864,7 @@ def refresh_full(limit: int = 500) -> FullRefreshResponse:
     )
     return FullRefreshResponse(
         status="ok" if not errors else "partial",
-        telegram_selected_messages=telegram_selected_messages,
-        telegram_imported_vacancies=telegram_imported_vacancies,
-        closed_vacancies=closed_vacancies,
-        stale_matches_removed=stale_matches_removed,
-        processed_vacancies=rebuild_result.processed_vacancies,
-        updated_matches=rebuild_result.updated_matches,
+        matching_rebuild_started=True,
         own_bench_job_id=own_bench_job_id,
         partner_sync_job_id=partner_sync_job_id,
         errors=errors[:20],
@@ -664,11 +881,21 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
           v.status,
           v.original_text,
           s.raw_text,
-          s.source_meta
+          s.source_meta,
+          s.raw_entities
         FROM vacancies v
         LEFT JOIN LATERAL (
-          SELECT raw_text, source_meta
+          SELECT
+            s.raw_text,
+            s.source_meta,
+            COALESCE(raw.raw_entities, s.source_meta -> 'raw_entities') AS raw_entities
           FROM sources s
+          LEFT JOIN tg_messages_raw raw
+            ON raw.message_url = s.message_url
+            OR (
+              raw.channel_id = s.channel_id
+              AND (s.source_meta ->> 'raw_message_id') = CAST(raw.message_id AS text)
+            )
           WHERE s.entity_type = 'vacancy' AND s.entity_id = v.id
           ORDER BY s.created_at DESC
           LIMIT 1
@@ -685,7 +912,7 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
         for row in rows:
             processed_vacancies += 1
             raw_text = row.get("raw_text") or row.get("original_text") or ""
-            should_close, close_reason = _looks_closed_vacancy(raw_text, row.get("source_meta"))
+            should_close, close_reason = _looks_closed_vacancy(raw_text, row.get("source_meta"), row.get("raw_entities"))
             if not should_close:
                 continue
             connection.execute(
