@@ -590,7 +590,19 @@ async def sync_own_specialists_registry(
     source_url: str,
 ) -> dict[str, int]:
     ensure_own_specialists_registry_table(engine)
-    res = await asyncio.to_thread(source_fetcher.fetch_url, source_url)
+    previous_max_bytes = os.getenv("SOURCE_FETCHER_MAX_BYTES")
+    own_bench_max_bytes = max(
+        int(os.getenv("SOURCE_FETCHER_MAX_BYTES", "0") or "0"),
+        int(os.getenv("OWN_BENCH_SOURCE_FETCHER_MAX_BYTES", "25000000") or "25000000"),
+    )
+    os.environ["SOURCE_FETCHER_MAX_BYTES"] = str(own_bench_max_bytes)
+    try:
+        res = await asyncio.to_thread(source_fetcher.fetch_url, source_url)
+    finally:
+        if previous_max_bytes is None:
+            os.environ.pop("SOURCE_FETCHER_MAX_BYTES", None)
+        else:
+            os.environ["SOURCE_FETCHER_MAX_BYTES"] = previous_max_bytes
     if not res.ok:
         raise RuntimeError(res.error or "registry fetch failed")
 
