@@ -1,9 +1,12 @@
 from contextlib import asynccontextmanager
 import os
 import logging
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.services.app_settings import ensure_app_settings_table
 from app.services.audit_log import ensure_audit_log_table
@@ -35,6 +38,46 @@ def get_cors_origins() -> list[str]:
 
 def get_cors_origin_regex() -> str:
     return os.getenv("BACKEND_CORS_ORIGIN_REGEX", r"https://.*\.vercel\.app").strip()
+
+
+def get_frontend_dist_dir() -> Path | None:
+    app_root = Path(__file__).resolve().parents[2]
+    candidates = [
+        app_root / "frontend" / "dist",
+        app_root / "autohunt-frondend" / "dist",
+    ]
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+def mount_frontend(app: FastAPI) -> None:
+    frontend_dist = get_frontend_dist_dir()
+    if frontend_dist is None:
+        logger.info("Frontend dist directory was not found; serving API only.")
+        return
+
+    assets_dir = frontend_dist / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
+
+    index_file = frontend_dist / "index.html"
+
+    @app.get("/", include_in_schema=False)
+    async def serve_frontend_index() -> FileResponse:
+        return FileResponse(index_file)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_frontend_file(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+
+        requested = (frontend_dist / full_path).resolve()
+        if frontend_dist == requested or frontend_dist in requested.parents:
+            if requested.is_file():
+                return FileResponse(requested)
+        return FileResponse(index_file)
 
 
 @asynccontextmanager
@@ -70,6 +113,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(api_router, prefix=settings.api_prefix)
+    mount_frontend(app)
     return app
 
 
