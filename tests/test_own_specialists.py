@@ -1,9 +1,13 @@
+import pytest
+
 from app.services.own_specialists import (
     _build_registry_identity_key,
     _build_registry_source_meta,
     _extract_registry_specialist_name,
+    _extract_registry_specialist_payload,
     _resolve_registry_specialist_name,
 )
+from app.pipeline import preprocess_for_llm
 
 
 def test_extract_registry_specialist_name_from_named_column():
@@ -130,3 +134,21 @@ def test_registry_identity_key_changes_for_different_specialists():
     )
 
     assert key_a != key_b
+
+
+@pytest.mark.anyio
+async def test_extract_registry_specialist_payload_falls_back_when_llm_is_down():
+    class BrokenOllama:
+        async def chat(self, *args, **kwargs):
+            raise RuntimeError("ollama unavailable")
+
+    pre = preprocess_for_llm(
+        "Имя: Иван И.\nРоль: Java\nСтек: Java, Backend Developer\nГрейд: Senior\nСтавка: 3100",
+        kind="BENCH",
+    )
+
+    specialist, warning = await _extract_registry_specialist_payload(BrokenOllama(), pre, pre.text)
+
+    assert warning == "RuntimeError: ollama unavailable"
+    assert specialist["role"] == "Java"
+    assert "Java" in specialist["stack"]

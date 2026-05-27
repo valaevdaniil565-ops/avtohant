@@ -72,6 +72,33 @@ def _safe_json_loads(model_text: str) -> dict[str, Any]:
         return {}
 
 
+async def _extract_registry_specialist_payload(ollama: Any, pre, raw_text: str) -> tuple[dict[str, Any], str | None]:
+    if str(os.getenv("OWN_BENCH_FAST_PARSE", "")).strip().lower() in ("1", "true", "yes", "on"):
+        return build_fallback_specialist_item(pre), None
+
+    try:
+        raw = await ollama.chat(SPECIALIST_EXTRACTION_PROMPT_V2, pre.text, num_predict=1200)
+        data = _safe_json_loads(raw)
+        items = (data or {}).get("items", [])
+        if items:
+            return items[0], None
+        return build_fallback_specialist_item(pre), "llm_empty_items"
+    except Exception as exc:
+        log.warning("Own specialist LLM extraction failed; using deterministic fallback: %s", type(exc).__name__)
+        return build_fallback_specialist_item(pre), f"{type(exc).__name__}: {exc}"
+
+
+def _embed_registry_specialist_payload(ollama: Any, specialist: dict[str, Any]) -> tuple[list[float], str | None]:
+    if str(os.getenv("SKIP_EMBEDDINGS", "")).strip().lower() in ("1", "true", "yes", "on"):
+        return [], None
+
+    try:
+        return ollama.embed(build_search_text(specialist)), None
+    except Exception as exc:
+        log.warning("Own specialist embedding failed; saving without embedding: %s", type(exc).__name__)
+        return [], f"{type(exc).__name__}: {exc}"
+
+
 def _registry_locator(item: Any, idx: int) -> str:
     meta = getattr(item, "metadata", {}) or {}
     table_name = str(meta.get("table_name") or "").strip()
@@ -642,20 +669,15 @@ async def sync_own_specialists_registry(
         try:
             normalized = normalize_short_bench_line(raw_text)
             pre = preprocess_for_llm(normalized, kind="BENCH")
-            if str(os.getenv("OWN_BENCH_FAST_PARSE", "")).strip().lower() in ("1", "true", "yes", "on"):
-                specialist = build_fallback_specialist_item(pre)
-            else:
-                raw = await ollama.chat(SPECIALIST_EXTRACTION_PROMPT_V2, pre.text, num_predict=1200)
-                data = _safe_json_loads(raw)
-                items = (data or {}).get("items", [])
-                specialist = items[0] if items else build_fallback_specialist_item(pre)
+            specialist, parse_warning = await _extract_registry_specialist_payload(ollama, pre, raw_text)
+            if parse_warning:
+                specialist["parse_warning"] = parse_warning
             specialist["is_available"] = resolve_specialist_is_available(specialist, raw_text)
             identity_key = _build_registry_identity_key(source_url, raw_text, specialist, locator)
             status = "active" if bool(specialist.get("is_available", True)) else "hired"
-            if str(os.getenv("SKIP_EMBEDDINGS", "")).strip().lower() in ("1", "true", "yes", "on"):
-                emb = []
-            else:
-                emb = ollama.embed(build_search_text(specialist))
+            emb, embedding_warning = _embed_registry_specialist_payload(ollama, specialist)
+            if embedding_warning:
+                specialist["embedding_warning"] = embedding_warning
             previous_binding = existing_by_registry_key.get(registry_key) or existing_by_identity_key.get(identity_key)
             specialist_id = _upsert_internal_specialist(
                 engine,
