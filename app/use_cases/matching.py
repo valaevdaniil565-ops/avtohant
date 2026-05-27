@@ -1108,6 +1108,8 @@ def _stack_match_details(required_entity: Any, candidate_entity: Any, *, require
             "required_catalog": required_catalog,
             "candidate_catalog": candidate_catalog,
             "meaningful_overlap": meaningful_overlap,
+            "required_meaningful": sorted(required_meaningful),
+            "candidate_meaningful": sorted(candidate_meaningful),
             "required_meaningful_count": len(required_meaningful),
             "candidate_meaningful_count": len(candidate_meaningful),
         }
@@ -1122,6 +1124,8 @@ def _stack_match_details(required_entity: Any, candidate_entity: Any, *, require
         "required_catalog": None,
         "candidate_catalog": None,
         "meaningful_overlap": meaningful_overlap,
+        "required_meaningful": sorted(required_meaningful),
+        "candidate_meaningful": sorted(candidate_meaningful),
         "required_meaningful_count": len(required_meaningful),
         "candidate_meaningful_count": len(candidate_meaningful),
     }
@@ -1297,6 +1301,15 @@ def _specific_overlap_tokens(details: dict[str, Any]) -> list[str]:
     ]
 
 
+def _specific_required_tokens(details: dict[str, Any]) -> list[str]:
+    required = details.get("required_meaningful") or []
+    return [
+        token
+        for token in required
+        if token not in _NON_SPECIFIC_TECH_TOKENS and token not in _GENERIC_BENCH_BUCKET_MARKERS
+    ]
+
+
 def _stack_coverage_score(details: dict[str, Any]) -> float:
     overlap_count = len(details.get("meaningful_overlap") or [])
     required_count = int(details.get("required_meaningful_count") or 0)
@@ -1305,7 +1318,7 @@ def _stack_coverage_score(details: dict[str, Any]) -> float:
     if required_count <= 0:
         return 0.25 if _primary_role_score(details) > 0 else 0.0
     if specific_overlap_count <= 0:
-        if _primary_role_score(details) >= 0.9 and overlap_count > 0:
+        if _primary_role_score(details) >= 0.9 and overlap_count > 0 and not _specific_required_tokens(details):
             return 0.18
         return 0.0
     coverage = specific_overlap_count / max(1, min(required_count, 4))
@@ -1326,7 +1339,10 @@ def _passes_stack_specificity(details: dict[str, Any]) -> bool:
     required_count = int(details.get("required_meaningful_count") or 0)
     overlap_count = len(details.get("meaningful_overlap") or [])
     specific_overlap_count = len(_specific_overlap_tokens(details))
+    required_specific_count = len(_specific_required_tokens(details))
     primary_score = _primary_role_score(details)
+    if required_specific_count > 0 and specific_overlap_count <= 0:
+        return False
     if specific_overlap_count <= 0 and primary_score < 0.9:
         return False
     if required_count >= 4 and overlap_count < 2:

@@ -2885,7 +2885,8 @@ async def process_message(
                         reply_markup=main_keyboard(),
                     )
 
-            for idx, v in enumerate(items, start=1):
+            for idx, raw_v in enumerate(items, start=1):
+                v = extraction_use_cases.normalize_vacancy_item(raw_v, raw_unit_text)
                 is_closed = bool(v.get("is_closed"))
                 status = "closed" if is_closed else "active"
                 search_text = build_search_text(v)

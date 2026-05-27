@@ -46,6 +46,54 @@ def test_build_structured_vacancy_item_sanitizes_blob_role():
     assert "Java" in item["stack"]
 
 
+def test_build_structured_vacancy_item_uses_raw_role_when_model_returns_company():
+    fields = {
+        "role": "Московская биржа",
+        "company": "Московская биржа",
+        "stack": ["SQL", "Postgres"],
+    }
+    raw = (
+        "🟡 Запрос 270526 Архитектор/Senior на аутстаф\n\n"
+        "Заказчик - Московская биржа\n"
+        "Задачи:\n"
+        "1. Участие в разработке новых фич на Java\n"
+        "2. Проработка микросервисной архитектуры\n"
+        "Требуется опыт работы с Camunda"
+    )
+
+    item = _build_structured_vacancy_item(fields, raw)
+
+    assert item["role"].startswith("Архитектор/Senior")
+    assert item["role"] != "Московская биржа"
+    assert "Java" in item["stack"]
+    assert "Camunda" in item["stack"]
+
+
+def test_build_structured_vacancy_item_does_not_parse_need_number_as_rate():
+    fields = {
+        "role": "Data Engineer S в Наполеон ИТ Требования:",
+        "stack": ["SQL", "Postgres"],
+        "rate_min": 1094,
+        "rate_max": 2026,
+        "currency": "RUB",
+    }
+    raw = (
+        "🟢 Data Engineer S в Наполеон ИТ\n\n"
+        "Требования:\n"
+        "Опыт работы с реляционными БД (PostgreSQL)\n"
+        "Опыт работы с ClickHouse\n"
+        "Номер потребности: П2026-1094\n"
+        "Прием заявок: 31.05"
+    )
+
+    item = _build_structured_vacancy_item(fields, raw)
+
+    assert item["role"] == "Data Engineer S в Наполеон ИТ"
+    assert item["rate_min"] is None
+    assert item["rate_max"] is None
+    assert "ClickHouse" in item["stack"]
+
+
 def test_build_structured_specialist_item_uses_stack_when_role_is_url_and_extracts_name():
     fields = {
         "role": "https://docs.google.com/spreadsheets/d/example/edit?gid=0#gid=0",

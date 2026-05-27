@@ -475,6 +475,7 @@ def _process_units(
             if not items:
                 items = [build_fallback_vacancy_item(pre)]
             for idx, item in enumerate(items, start=1):
+                item = extraction_use_cases.normalize_vacancy_item(item, raw_unit_text)
                 if telegram_closed:
                     item["is_closed"] = True
                     item["close_reason"] = item.get("close_reason") or telegram_close_reason or "telegram_strikethrough"

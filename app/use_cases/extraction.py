@@ -79,6 +79,19 @@ def normalize_stack_token(value: str) -> str:
     return aliases.get(s, s)
 
 
+def merge_stack_values(*values: Any) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        for item in sanitize_stack_values(value):
+            key = normalize_stack_token(item)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(item)
+    return out[:20]
+
+
 def sanitize_stack_values(value: Any) -> list[str]:
     raw_values: list[str] = []
     if isinstance(value, list):
@@ -124,6 +137,73 @@ def coerce_entity_role(role: Any, *, stack: list[str], raw_unit_text: str, kind:
         if not looks_like_urlish(token):
             return truncate_text(token, 255) or "Unknown"
 
+    return "Unknown"
+
+
+_VACANCY_ROLE_SPLIT_RE = re.compile(
+    r"(?i)\s+(?:требования|обязанности|задачи|условия|описание|детальнее)\s*:"
+)
+_VACANCY_ROLE_OWNER_RE = re.compile(r"(?i)\s+(?:заказчик|клиент|компания)\s*[:\-–—]")
+_VACANCY_ROLE_PREFIX_RE = re.compile(r"(?i)^(?:запрос\s+\d{4,8}|вакансия|ищем|нужен|нужна|требуется)\s*[:\-–—]?\s*")
+_VACANCY_ROLE_MARKERS_RE = re.compile(
+    r"(?i)\b("
+    r"developer|engineer|architect|analyst|designer|manager|devops|qa|data|backend|frontend|fullstack|"
+    r"разработ|инженер|архитект|аналит|дизайн|менедж|специалист|администратор|тестиров|руководител"
+    r")"
+)
+_VACANCY_SKIP_LINE_RE = re.compile(
+    r"(?i)^(?:клиент|заказчик|компания|ставка|рейт|бюджет|локац|город|формат|период|старт|"
+    r"номер\s+потребн|при[её]м\s+заяв|пишите|контакт|требования|обязанности|задачи)\s*[:\-–—]"
+)
+
+
+def _clean_vacancy_role_value(value: Any) -> str:
+    candidate = truncate_text(value, 255) or ""
+    candidate = re.sub(r"^[=\~\-\—\•\*🟡🟢🔴⚪️\s]+", "", candidate).strip()
+    candidate = _VACANCY_ROLE_PREFIX_RE.sub("", candidate).strip()
+    candidate = _VACANCY_ROLE_SPLIT_RE.split(candidate, maxsplit=1)[0].strip()
+    candidate = _VACANCY_ROLE_OWNER_RE.split(candidate, maxsplit=1)[0].strip()
+    return candidate.strip(" \t\r\n-–—:;,.")
+
+
+def _same_readable_value(left: Any, right: Any) -> bool:
+    left_text = re.sub(r"\s+", " ", str(left or "")).strip().casefold()
+    right_text = re.sub(r"\s+", " ", str(right or "")).strip().casefold()
+    return bool(left_text and right_text and left_text == right_text)
+
+
+def _vacancy_role_from_text(raw_unit_text: str, *, company: str | None = None, client: str | None = None) -> str | None:
+    pre = preprocess_for_llm(raw_unit_text, kind="VACANCY")
+    hinted = _clean_vacancy_role_value(pre.hints.get("role"))
+    if hinted and not _same_readable_value(hinted, company) and not _same_readable_value(hinted, client):
+        return hinted
+
+    for line in (raw_unit_text or "").splitlines()[:14]:
+        candidate = _clean_vacancy_role_value(line)
+        if not candidate or looks_like_urlish(candidate) or _VACANCY_SKIP_LINE_RE.search(candidate):
+            continue
+        if _same_readable_value(candidate, company) or _same_readable_value(candidate, client):
+            continue
+        if _VACANCY_ROLE_MARKERS_RE.search(candidate) or any(token in candidate for token in ("/", "+")):
+            return truncate_text(candidate, 255)
+    return None
+
+
+def coerce_vacancy_role(role: Any, *, stack: list[str], raw_unit_text: str, company: str | None = None, client: str | None = None) -> str:
+    candidate = _clean_vacancy_role_value(coerce_entity_role(role, stack=stack, raw_unit_text=raw_unit_text, kind="VACANCY"))
+    if (
+        candidate
+        and candidate != "Unknown"
+        and not looks_like_stack_blob(candidate)
+        and not looks_like_urlish(candidate)
+        and not _same_readable_value(candidate, company)
+        and not _same_readable_value(candidate, client)
+    ):
+        return truncate_text(candidate, 255) or "Unknown"
+
+    fallback = _vacancy_role_from_text(raw_unit_text, company=company, client=client)
+    if fallback:
+        return fallback
     return "Unknown"
 
 
@@ -178,6 +258,128 @@ def structured_rate(value: Any) -> int | None:
         return None
 
 
+_RATE_CONTEXT_RE = re.compile(
+    r"(?i)(ставк|рейт|rate|salary|зарплат|зп|бюджет|вилка|оплат|компенсац|"
+    r"₽|руб|rub|р/ч|рч|\$|usd|€|eur|ндс|vat)"
+)
+_NON_RATE_CONTEXT_RE = re.compile(
+    r"(?i)(номер\s+потребн|потребност[ьи]|при[её]м\s+заяв|заявок|дата|старт|"
+    r"период|продолжительност|срок|месяц|мес\.?|год|года|лет)"
+)
+
+
+def _normalize_money_number(value: str) -> int | None:
+    digits = re.sub(r"[^\d]", "", str(value or ""))
+    if not digits:
+        return None
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def _detect_currency(text_value: str, fallback: Any = None) -> str | None:
+    low = str(text_value or "").lower()
+    if "$" in text_value or "usd" in low or "доллар" in low:
+        return "USD"
+    if "€" in text_value or "eur" in low or "евро" in low:
+        return "EUR"
+    if "₽" in text_value or "руб" in low or "rub" in low or "р/ч" in low or "рч" in low:
+        return "RUB"
+    return truncate_text(fallback, 10)
+
+
+def _rate_candidate_lines(raw_unit_text: str) -> list[str]:
+    lines: list[str] = []
+    for line in (raw_unit_text or "").splitlines():
+        cleaned = re.sub(r"\s+", " ", line).strip()
+        if not cleaned:
+            continue
+        has_rate_context = bool(_RATE_CONTEXT_RE.search(cleaned))
+        has_money_symbol = bool(re.search(r"(?i)(₽|руб|rub|р/ч|рч|\$|usd|€|eur)", cleaned))
+        if not has_rate_context:
+            continue
+        if _NON_RATE_CONTEXT_RE.search(cleaned) and not has_money_symbol:
+            continue
+        lines.append(cleaned)
+    return lines
+
+
+def _extract_grounded_rate(raw_unit_text: str, *, fallback_currency: Any = None) -> tuple[int | None, int | None, str | None]:
+    haystack = "\n".join(_rate_candidate_lines(raw_unit_text))
+    if not haystack:
+        return None, None, _detect_currency(raw_unit_text, fallback_currency)
+
+    currency = _detect_currency(haystack, fallback_currency)
+    number_re = r"\d[\d\s]{1,12}(?:[.,]\d+)?"
+    range_match = re.search(rf"({number_re})\s*(?:-|–|—|до)\s*({number_re})", haystack, flags=re.IGNORECASE)
+    if range_match:
+        left = _normalize_money_number(range_match.group(1))
+        right = _normalize_money_number(range_match.group(2))
+        if left and right and 100 <= left <= 10_000_000 and 100 <= right <= 10_000_000:
+            return min(left, right), max(left, right), currency
+
+    upto_match = re.search(rf"\bдо\s*({number_re})", haystack, flags=re.IGNORECASE)
+    if upto_match:
+        value = _normalize_money_number(upto_match.group(1))
+        if value and 100 <= value <= 10_000_000:
+            return None, value, currency
+
+    from_match = re.search(rf"\bот\s*({number_re})", haystack, flags=re.IGNORECASE)
+    if from_match:
+        value = _normalize_money_number(from_match.group(1))
+        if value and 100 <= value <= 10_000_000:
+            return value, None, currency
+
+    values = [_normalize_money_number(item) for item in re.findall(number_re, haystack)]
+    values = [item for item in values if item and 100 <= item <= 10_000_000]
+    if len(values) >= 2:
+        return min(values[:2]), max(values[:2]), currency
+    if len(values) == 1:
+        return values[0], values[0], currency
+    return None, None, currency
+
+
+def coerce_vacancy_rate(fields: dict[str, Any], raw_unit_text: str) -> tuple[int | None, int | None, str | None]:
+    rate_min, rate_max, currency = _extract_grounded_rate(raw_unit_text, fallback_currency=fields.get("currency"))
+    if rate_min is not None or rate_max is not None:
+        return rate_min, rate_max, currency
+    return None, None, currency
+
+
+_CLOSED_VACANCY_RE = re.compile(
+    r"(?i)(\bclosed\b|\bfilled\b|\bon\s+hold\b|закрыт|стоп|неактуаль|архив|пропал[аио]?\s+потребност)"
+)
+
+
+def coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    text_value = str(value).strip().lower()
+    if text_value in {"true", "1", "yes", "y", "да"}:
+        return True
+    if text_value in {"false", "0", "no", "n", "нет", ""}:
+        return False
+    return bool(value)
+
+
+def detect_vacancy_closed(fields: dict[str, Any], raw_unit_text: str) -> tuple[bool, str | None]:
+    haystack = "\n".join(
+        str(value or "")
+        for value in (
+            raw_unit_text,
+            fields.get("status"),
+            fields.get("close_reason"),
+            fields.get("description"),
+        )
+    )
+    if _CLOSED_VACANCY_RE.search(haystack):
+        return True, "stop_word"
+    return False, None
+
+
 def structured_description(fields: dict[str, Any], raw_unit_text: str) -> str:
     parts: list[str] = []
     for key in ("description", "requirements_text", "responsibilities_text", "english", "availability", "resume_url"):
@@ -221,23 +423,29 @@ def build_structured_specialist_item(fields: dict[str, Any], raw_unit_text: str)
 
 
 def build_structured_vacancy_item(fields: dict[str, Any], raw_unit_text: str) -> dict[str, Any]:
-    stack = sanitize_stack_values(fields.get("stack"))
-    role = coerce_entity_role(fields.get("role"), stack=stack, raw_unit_text=raw_unit_text, kind="VACANCY")
+    pre = preprocess_for_llm(raw_unit_text, kind="VACANCY")
+    stack = merge_stack_values(fields.get("stack"), pre.hints.get("stack"))
+    company = truncate_text(fields.get("company"), 255)
+    client = truncate_text(fields.get("client"), 255)
+    role = coerce_vacancy_role(fields.get("role"), stack=stack, raw_unit_text=raw_unit_text, company=company, client=client)
     stack = stack or ([role] if role != "Unknown" else [])
     description = structured_description(fields, raw_unit_text)
+    rate_min, rate_max, currency = coerce_vacancy_rate(fields, raw_unit_text)
+    detected_closed, detected_close_reason = detect_vacancy_closed(fields, raw_unit_text)
+    is_closed = coerce_bool(fields.get("is_closed")) or detected_closed
     return {
         "role": role,
         "stack": stack,
         "grade": truncate_text(fields.get("grade"), 50),
         "experience_years_min": None,
         "experience_years_max": None,
-        "rate_min": structured_rate(fields.get("rate_min")),
-        "rate_max": None,
-        "currency": truncate_text(fields.get("currency"), 10),
+        "rate_min": rate_min,
+        "rate_max": rate_max,
+        "currency": currency,
         "rate_period": None,
         "rate_is_net": None,
-        "company": truncate_text(fields.get("company"), 255),
-        "client": truncate_text(fields.get("client"), 255),
+        "company": company,
+        "client": client,
         "location": truncate_text(fields.get("location"), 255),
         "work_format": truncate_text(fields.get("work_format"), 120),
         "timezone": None,
@@ -250,7 +458,20 @@ def build_structured_vacancy_item(fields: dict[str, Any], raw_unit_text: str) ->
         "benefits": [],
         "contacts": [],
         "source_urls": [],
-        "is_closed": False,
-        "close_reason": None,
+        "is_closed": is_closed,
+        "close_reason": fields.get("close_reason") or detected_close_reason,
         "description": description,
     }
+
+
+def normalize_vacancy_item(item: dict[str, Any], raw_unit_text: str) -> dict[str, Any]:
+    fields = dict(item or {})
+    normalized = build_structured_vacancy_item(fields, raw_unit_text)
+    for key, value in fields.items():
+        if key not in normalized:
+            normalized[key] = value
+    for key in ("responsibilities", "requirements", "nice_to_have", "benefits", "contacts", "source_urls"):
+        source_value = fields.get(key)
+        if isinstance(source_value, list):
+            normalized[key] = [str(item) for item in source_value if str(item or "").strip()]
+    return normalized

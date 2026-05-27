@@ -61,6 +61,32 @@ def test_rank_specialists_requires_primary_stack_not_tooling():
     assert ranked == []
 
 
+def test_rank_specialists_requires_specific_stack_when_vacancy_has_it():
+    vacancy = {"role": "Data Engineer", "stack": ["SQL", "PostgreSQL", "ClickHouse"], "grade": "Middle"}
+    hits = [
+        {
+            "id": "generic-data",
+            "role": "Data Engineer",
+            "stack": ["SQL", "PostgreSQL"],
+            "grade": "Middle",
+            "sim": 0.95,
+            "is_internal": False,
+        },
+        {
+            "id": "clickhouse-data",
+            "role": "Data Engineer",
+            "stack": ["SQL", "PostgreSQL", "ClickHouse"],
+            "grade": "Middle",
+            "sim": 0.70,
+            "is_internal": False,
+        },
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert [h["id"] for h in ranked] == ["clickhouse-data"]
+
+
 def test_rank_specialists_prefers_business_fit_after_stack_match():
     vacancy = {"role": "Python Developer", "stack": ["Python"], "grade": "Senior", "rate_min": 2500, "location": "РФ"}
     hits = [

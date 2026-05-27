@@ -67,7 +67,7 @@ def build_fallback_vacancy_item(pre: PreprocessResult) -> dict:
     """
     role = _extract_role(pre.text) or ((pre.hints.get("role") or "Unknown") if isinstance(pre.hints.get("role"), str) else "Unknown")
     grade = _extract_grade(pre.text) or (pre.hints.get("grade") if isinstance(pre.hints.get("grade"), str) else None)
-    stack = _extract_stack(pre.text) or (pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else [])
+    stack = _dedupe_stack([*_extract_stack(pre.text), *(pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else [])])
     rate_min, rate_max, currency = _extract_rate(pre.text)
     location = _extract_location(pre.text)
     work_format = _extract_work_format(pre.text)
@@ -106,7 +106,7 @@ def build_fallback_vacancy_item(pre: PreprocessResult) -> dict:
 def build_fallback_specialist_item(pre: PreprocessResult) -> dict:
     role = _extract_role(pre.text) or ((pre.hints.get("role") or "Unknown") if isinstance(pre.hints.get("role"), str) else "Unknown")
     grade = _extract_grade(pre.text) or (pre.hints.get("grade") if isinstance(pre.hints.get("grade"), str) else None)
-    stack = _extract_stack(pre.text) or (pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else [])
+    stack = _dedupe_stack([*_extract_stack(pre.text), *(pre.hints.get("stack") if isinstance(pre.hints.get("stack"), list) else [])])
     rate_min, rate_max, currency = _extract_rate(pre.text)
     location = _extract_location(pre.text)
     work_format = _extract_work_format(pre.text)
@@ -257,6 +257,33 @@ def _normalize_money_number(value: str) -> Optional[int]:
         return None
 
 
+_RATE_CONTEXT_RE = re.compile(
+    r"(?i)(ставк|рейт|rate|salary|зарплат|зп|бюджет|вилка|оплат|компенсац|"
+    r"₽|руб|rub|р/ч|рч|\$|usd|€|eur|ндс|vat)"
+)
+_NON_RATE_CONTEXT_RE = re.compile(
+    r"(?i)(номер\s+потребн|потребност[ьи]|при[её]м\s+заяв|заявок|дата|старт|"
+    r"период|продолжительност|срок|месяц|мес\.?|год|года|лет)"
+)
+
+
+def _rate_candidate_text(text: str) -> str:
+    lines = []
+    for line in (text or "").splitlines():
+        cleaned = line.strip()
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        has_rate_context = bool(_RATE_CONTEXT_RE.search(cleaned))
+        has_money_symbol = bool(re.search(r"(?i)(₽|руб|rub|р/ч|рч|\$|usd|€|eur)", cleaned))
+        if not has_rate_context:
+            continue
+        if _NON_RATE_CONTEXT_RE.search(low) and not has_money_symbol:
+            continue
+        lines.append(cleaned)
+    return "\n".join(lines)
+
+
 def _extract_rate(t: str) -> tuple[Optional[int], Optional[int], Optional[str]]:
     text = t or ""
     currency = None
@@ -273,7 +300,9 @@ def _extract_rate(t: str) -> tuple[Optional[int], Optional[int], Optional[str]]:
         ("ставка", "рейт", "rate", "salary", "зарплата", "зп", "бюджет", "вилка"),
         max_len=160,
     )
-    haystack = rate_line or text
+    haystack = rate_line or _rate_candidate_text(text)
+    if not haystack:
+        return None, None, currency
     number_re = r"\d[\d\s]{1,12}(?:[.,]\d+)?"
 
     range_match = re.search(rf"({number_re})\s*(?:-|–|—|до)\s*({number_re})", haystack, flags=re.IGNORECASE)
@@ -313,7 +342,7 @@ def _extract_role(t: str) -> Optional[str]:
         max_len=120,
     )
     if role and not re.search(r"(?i)^entity type hint", role):
-        return role
+        return _clean_role_line(role)
     return None
 
 
@@ -328,17 +357,30 @@ def _extract_stack(t: str) -> List[str]:
         ("стек", "технологии", "технология", "skills", "stack", "tech stack"),
         max_len=300,
     )
-    if not stack:
-        return []
-    parts = re.split(r"[,;/|]+|\s+\+\s+", stack)
+    parts = re.split(r"[,;/|]+|\s+\+\s+", stack) if stack else []
     out: List[str] = []
     seen: set[str] = set()
-    for part in parts:
+    for part in [*parts, *_guess_stack(t)]:
         item = part.strip(" \t\r\n-")
         if not item:
             continue
-        key = item.casefold()
+        key = re.sub(r"[^a-z0-9а-я]+", "", item.casefold())
         if key in seen:
+            continue
+        seen.add(key)
+        out.append(item[:80])
+    return out[:25]
+
+
+def _dedupe_stack(values: List[str]) -> List[str]:
+    out: List[str] = []
+    seen: set[str] = set()
+    for value in values:
+        item = str(value or "").strip()
+        if not item:
+            continue
+        key = re.sub(r"[^a-z0-9а-я]+", "", item.casefold())
+        if not key or key in seen:
             continue
         seen.add(key)
         out.append(item[:80])
@@ -485,13 +527,7 @@ def _guess_role(t: str) -> Optional[str]:
         # убрать лидирующие маркеры карточек: "= ", "~ ", "- ", "— ", "• ", "* "
         first = re.sub(r"^[=\~\-\—\•\*]+\s*", "", first)
 
-        # частые префиксы вакансий
-        first = re.sub(
-            r"^(требуется|нужен|нужна|ищем|вакансия)\s*[:\-]?\s*",
-            "",
-            first,
-            flags=re.IGNORECASE,
-        )
+        first = _clean_role_line(first)
         first = re.sub(r"(?i)\b(id|ид)\s*[:#]?\s*\d+\b", "", first).strip()
         first = re.split(
             r"(?i)\s+(?:ставка|рейт|rate|локация|формат|грейд|уровень|опыт|город)\s*[:\-–—]",
@@ -507,6 +543,29 @@ def _guess_role(t: str) -> Optional[str]:
     first = re.sub(r"^[=\~\-\—\•\*]+\s*", "", lines[0]).strip()
     first = first[:120].strip()
     return first or None
+
+
+def _clean_role_line(value: str) -> str:
+    first = str(value or "").strip()
+    first = re.sub(r"^[=\~\-\—\•\*🟡🟢🔴⚪️\s]+", "", first)
+    first = re.sub(
+        r"^(требуется|нужен|нужна|ищем|вакансия)\s*[:\-]?\s*",
+        "",
+        first,
+        flags=re.IGNORECASE,
+    )
+    first = re.sub(r"(?i)^запрос\s+\d{4,8}\s*", "", first).strip()
+    first = re.split(
+        r"(?i)\s+(?:требования|обязанности|задачи|условия|описание)\s*:",
+        first,
+        maxsplit=1,
+    )[0].strip()
+    first = re.split(
+        r"(?i)\s+(?:заказчик|клиент|компания)\s*[:\-–—]",
+        first,
+        maxsplit=1,
+    )[0].strip()
+    return first.strip(" \t\r\n-–—:;,.")
 
 
 def _guess_grade(t: str) -> Optional[str]:
@@ -539,28 +598,71 @@ def _normalize_grade(g: str) -> Optional[str]:
     return None
 
 
-_TECH_WORDS = (
-    "jira", "confluence", "atlassian", "bitbucket", "bamboo", "crowd",
-    "ms office", "excel", "powerpoint", "visio", "bpmn", "uml",
-    "sql", "postgres", "api", "rest", "soap",
+_TECH_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("Java", r"\bjava\b(?!\s*script)"),
+    ("JavaScript", r"\bjava\s*script\b|\bjavascript\b|\bjs\b"),
+    ("TypeScript", r"\btype\s*script\b|\btypescript\b|\bts\b"),
+    ("Python", r"\bpython\b|\bpy\b|питон"),
+    ("Go", r"\bgo(?:lang)?\b"),
+    ("Kotlin", r"\bkotlin\b"),
+    ("Swift", r"\bswift\b"),
+    ("PHP", r"\bphp\b"),
+    ("C#", r"\bc#\b|\bcsharp\b"),
+    (".NET", r"\.net\b|\bdotnet\b|\basp\.?net\b"),
+    ("C++", r"\bc\+\+\b|\bcpp\b"),
+    ("Spring", r"\bspring\b"),
+    ("Spring Boot", r"\bspring\s*boot\b"),
+    ("React", r"\breact(?:\.js)?\b"),
+    ("Vue", r"\bvue(?:\.js)?\b"),
+    ("Angular", r"\bangular(?:\.js)?\b"),
+    ("Node.js", r"\bnode\.?\s*js\b"),
+    ("SQL", r"\bsql\b"),
+    ("PostgreSQL", r"\bpostgres(?:ql)?\b"),
+    ("MySQL", r"\bmysql\b"),
+    ("MSSQL", r"\bmssql\b|\bsql\s*server\b"),
+    ("OracleDB", r"\boracle(?:db)?\b"),
+    ("GreenPlum", r"\bgreen\s*plum\b|\bgreenplum\b"),
+    ("ClickHouse", r"\bclick\s*house\b|\bclickhouse\b"),
+    ("Redis", r"\bredis\b"),
+    ("MongoDB", r"\bmongo(?:db)?\b"),
+    ("Kafka", r"\bkafka\b"),
+    ("RabbitMQ", r"\brabbit\s*mq\b|\brabbitmq\b"),
+    ("Airflow", r"\bairflow\b"),
+    ("Spark", r"\bspark\b|\bpyspark\b"),
+    ("Hadoop", r"\bhadoop\b"),
+    ("HDFS", r"\bhdfs\b"),
+    ("S3", r"\bs3\b"),
+    ("NLP", r"\bnlp\b"),
+    ("LLM", r"\bllm\b|\bgpt\b"),
+    ("Docker", r"\bdocker\b"),
+    ("Kubernetes", r"\bkubernetes\b|\bk8s\b|\bkuber\b"),
+    ("Terraform", r"\bterraform\b"),
+    ("Ansible", r"\bansible\b"),
+    ("Linux", r"\blinux\b"),
+    ("Camunda", r"\bcamunda\b"),
+    ("BPMN", r"\bbpmn\b"),
+    ("UML", r"\buml\b"),
+    ("ER", r"\ber[-\s]?диаграм|er[-\s]?diagram"),
+    ("REST", r"\brest\b"),
+    ("SOAP", r"\bsoap\b"),
+    ("API", r"\bapi\b"),
+    ("Jira", r"\bjira\b"),
+    ("Confluence", r"\bconfluence\b"),
+    ("Atlassian", r"\batlassian\b"),
+    ("Bitbucket", r"\bbitbucket\b"),
+    ("Bamboo", r"\bbamboo\b"),
+    ("Figma", r"\bfigma\b"),
+    ("Power BI", r"\bpower\s*bi\b|\bpowerbi\b"),
+    ("MS Office", r"\bms\s*office\b"),
+    ("Excel", r"\bexcel\b"),
+    ("Visio", r"\bvisio\b"),
 )
 
 def _guess_stack(t: str) -> List[str]:
-    low = t.lower()
     found = []
-    for w in _TECH_WORDS:
-        if w in low:
-            # нормализуем вид
-            norm = w.title() if w not in ("sql", "api", "rest", "soap") else w.upper()
-            if w == "jira":
-                norm = "Jira"
-            if w == "confluence":
-                norm = "Confluence"
-            if w == "atlassian":
-                norm = "Atlassian"
-            if w == "ms office":
-                norm = "MS Office"
-            found.append(norm)
+    for label, pattern in _TECH_PATTERNS:
+        if re.search(pattern, t or "", flags=re.IGNORECASE):
+            found.append(label)
 
     # уникализируем, сохраняем порядок
     uniq = []
