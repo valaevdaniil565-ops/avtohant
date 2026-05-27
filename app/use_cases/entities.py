@@ -539,10 +539,12 @@ def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
 
 def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: str = "all") -> list[dict[str, Any]]:
     scope_sql = ""
+    own_url = _resolve_own_bench_url(engine)
+    own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="e")
     if bench_scope == "own":
-        scope_sql = "AND COALESCE(e.is_internal, FALSE) = TRUE"
+        scope_sql = f"AND {own_condition}"
     elif bench_scope == "partner":
-        scope_sql = "AND COALESCE(e.is_internal, FALSE) = FALSE"
+        scope_sql = f"AND NOT {own_condition}"
     query = text(
         _entity_select("specialists", include_internal=True)
         + """
@@ -557,16 +559,18 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
         """
     )
     with engine.begin() as connection:
-        rows = connection.execute(query, {"entity_type": "specialist", "limit": limit, "offset": offset}).mappings().all()
+        rows = connection.execute(query, {"entity_type": "specialist", "limit": limit, "offset": offset, "own_url": own_url}).mappings().all()
     return [_map_entity_role(engine, dict(row)) for row in rows]
 
 
 def count_specialists(engine, *, bench_scope: str = "all") -> int:
     scope_sql = ""
+    own_url = _resolve_own_bench_url(engine)
+    own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="specialists")
     if bench_scope == "own":
-        scope_sql = "AND COALESCE(is_internal, FALSE) = TRUE"
+        scope_sql = f"AND {own_condition}"
     elif bench_scope == "partner":
-        scope_sql = "AND COALESCE(is_internal, FALSE) = FALSE"
+        scope_sql = f"AND NOT {own_condition}"
     query = text(
         """
         SELECT COUNT(*)
@@ -578,7 +582,7 @@ def count_specialists(engine, *, bench_scope: str = "all") -> int:
         """
     )
     with engine.begin() as connection:
-        return int(connection.execute(query).scalar_one())
+        return int(connection.execute(query, {"own_url": own_url}).scalar_one())
 
 
 def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:

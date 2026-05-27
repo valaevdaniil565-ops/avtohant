@@ -11,6 +11,53 @@ from app.services.match_catalog import detect_primary_catalog_profile
 
 MATCH_THRESHOLD = 0.55
 
+
+def _own_bench_specialist_condition_sql(*, include_own_url: bool = True, specialist_alias: str = "s") -> str:
+    source_url_filter = ""
+    if include_own_url:
+        source_url_filter = """
+              OR (
+                :own_url <> ''
+                AND (
+                  COALESCE(src.message_url, '') = :own_url
+                  OR COALESCE(src.external_url, '') = :own_url
+                  OR COALESCE(src.source_meta ->> 'source_url', '') = :own_url
+                  OR COALESCE(src.source_meta ->> 'external_url', '') = :own_url
+                )
+              )
+        """
+    registry_url_filter = "AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)" if include_own_url else ""
+    return f"""
+          (
+            COALESCE({specialist_alias}.is_internal, FALSE) = TRUE
+            OR EXISTS(
+              SELECT 1 FROM own_specialists_registry reg
+              WHERE reg.specialist_id = {specialist_alias}.id
+                AND reg.is_active = TRUE
+                {registry_url_filter}
+            )
+            OR EXISTS(
+              SELECT 1 FROM sources src
+              WHERE src.entity_type = 'specialist'
+                AND src.entity_id = {specialist_alias}.id
+                AND (
+                  src.source_type = 'own_registry_sync'
+                  OR src.external_kind = 'own_registry'
+                  OR src.chat_title = 'own_specialists_registry'
+                  {source_url_filter}
+                )
+            )
+          )
+    """
+
+
+def _source_scope_filter_sql(source_scope: Optional[str], own_condition: str) -> str:
+    if source_scope == "own":
+        return f"AND {own_condition}"
+    if source_scope == "partner":
+        return f"AND NOT {own_condition}"
+    return ""
+
 _MOJIBAKE_RE = re.compile(r"[ÐÑ�]|вЂ|[Ѐ-ЏЌќѓµ¶°·№‚“”]")
 
 _MATCH_PRIMARY_EXACT_ALIASES = {
@@ -1344,10 +1391,11 @@ def _merge_specialist_hits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]
 
 def search_specialists(engine, query_emb: Optional[list[float]], query_text: str, limit: int, *, own_bench_url: Optional[str] = None, vector_dim: int = 768, vector_str_fn=None) -> list[dict[str, Any]]:
     own_url = (own_bench_url or "").strip()
+    own_bench_condition = _own_bench_specialist_condition_sql(include_own_url=True)
 
     def _search_active_own_bench_specialists(local_limit: int) -> list[dict[str, Any]]:
         sql = text(
-            """
+            f"""
             SELECT
               s.id, s.role, s.stack::text AS stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.description, s.original_text, s.is_internal,
               0.0 AS sim,
@@ -1375,15 +1423,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
             FROM specialists s
             WHERE s.status='active'
               AND (s.expires_at IS NULL OR s.expires_at > NOW())
-              AND (
-                COALESCE(s.is_internal, FALSE) = TRUE
-                OR EXISTS(
-                  SELECT 1 FROM own_specialists_registry reg
-                  WHERE reg.specialist_id = s.id
-                    AND reg.is_active = TRUE
-                    AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
-                )
-              )
+              AND {own_bench_condition}
             ORDER BY s.updated_at DESC
             LIMIT :limit
             """
@@ -1394,7 +1434,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
 
     if query_emb and len(query_emb) == vector_dim and vector_str_fn is not None:
         sql = text(
-            """
+            f"""
             SELECT
               s.id, s.role, s.stack::text AS stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.description, s.original_text, s.is_internal,
               GREATEST(0.0, LEAST(1.0, 1 - (s.embedding <=> CAST(:q AS vector)))) AS sim,
@@ -1418,12 +1458,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
                 ORDER BY created_at DESC
                 LIMIT 1
               ) AS source_meta,
-              EXISTS(
-                SELECT 1 FROM own_specialists_registry reg
-                WHERE reg.specialist_id = s.id
-                  AND reg.is_active = TRUE
-                  AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
-              ) AS is_own_bench_source
+              {own_bench_condition} AS is_own_bench_source
             FROM specialists s
             WHERE s.status='active'
               AND (s.expires_at IS NULL OR s.expires_at > NOW())
@@ -1441,7 +1476,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
 
     candidate_limit = max(limit * 50, 1000)
     sql = text(
-        """
+        f"""
         SELECT
           s.id, s.role, s.stack::text AS stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.description, s.original_text, s.is_internal,
           0.0 AS sim,
@@ -1465,12 +1500,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
             ORDER BY created_at DESC
             LIMIT 1
           ) AS source_meta,
-          EXISTS(
-            SELECT 1 FROM own_specialists_registry reg
-            WHERE reg.specialist_id = s.id
-              AND reg.is_active = TRUE
-              AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
-          ) AS is_own_bench_source
+          {own_bench_condition} AS is_own_bench_source
         FROM specialists s
         WHERE s.status='active'
           AND (s.expires_at IS NULL OR s.expires_at > NOW())
@@ -1891,22 +1921,8 @@ def list_stored_specialist_matches_for_vacancy(
     if not vacancy_id:
         return []
     own_url = (own_bench_url or "").strip()
-    own_bench_condition = """
-          (
-            COALESCE(s.is_internal, FALSE) = TRUE
-            OR EXISTS(
-              SELECT 1 FROM own_specialists_registry reg
-              WHERE reg.specialist_id = s.id
-                AND reg.is_active = TRUE
-                AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
-            )
-          )
-    """
-    scope_filter = ""
-    if source_scope == "own":
-        scope_filter = f"AND {own_bench_condition}"
-    elif source_scope == "partner":
-        scope_filter = f"AND NOT {own_bench_condition}"
+    own_bench_condition = _own_bench_specialist_condition_sql(include_own_url=True)
+    scope_filter = _source_scope_filter_sql(source_scope, own_bench_condition)
     sql = text(
         f"""
         SELECT
@@ -2069,24 +2085,12 @@ def list_recent_matches(
     *,
     source_fetcher: MCPSourceFetcherClient | None = None,
     source_scope: Optional[str] = None,
+    own_bench_url: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     raw_limit = max(limit * 10, limit)
-    own_bench_condition = """
-          (
-            COALESCE(s.is_internal, FALSE) = TRUE
-            OR EXISTS(
-              SELECT 1
-              FROM own_specialists_registry reg
-              WHERE reg.specialist_id = s.id
-                AND reg.is_active = TRUE
-            )
-          )
-    """
-    scope_filter = ""
-    if source_scope == "own":
-        scope_filter = f"AND {own_bench_condition}"
-    elif source_scope == "partner":
-        scope_filter = f"AND NOT {own_bench_condition}"
+    own_url = (own_bench_url or "").strip()
+    own_bench_condition = _own_bench_specialist_condition_sql(include_own_url=True)
+    scope_filter = _source_scope_filter_sql(source_scope, own_bench_condition)
     query = text(
         f"""
         SELECT
@@ -2171,7 +2175,7 @@ def list_recent_matches(
         """
     )
     with engine.begin() as connection:
-        rows = connection.execute(query, {"raw_limit": raw_limit}).mappings().all()
+        rows = connection.execute(query, {"raw_limit": raw_limit, "own_url": own_url}).mappings().all()
     items = [dict(row) for row in rows]
     filtered: list[dict[str, Any]] = []
     for item in items:
@@ -2241,10 +2245,17 @@ def list_recent_matches(
     ]
 
 
-def list_active_specialists_for_matching(engine, *, own_bench_url: Optional[str] = None) -> list[dict[str, Any]]:
+def list_active_specialists_for_matching(
+    engine,
+    *,
+    own_bench_url: Optional[str] = None,
+    source_scope: Optional[str] = None,
+) -> list[dict[str, Any]]:
     own_url = (own_bench_url or "").strip()
+    own_bench_condition = _own_bench_specialist_condition_sql(include_own_url=True)
+    scope_filter = _source_scope_filter_sql(source_scope, own_bench_condition)
     sql = text(
-        """
+        f"""
         SELECT
           s.id, s.role, s.stack::text AS stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.description, s.original_text, s.is_internal,
           0.0 AS sim,
@@ -2269,15 +2280,11 @@ def list_active_specialists_for_matching(engine, *, own_bench_url: Optional[str]
             ORDER BY src.created_at DESC
             LIMIT 1
           ) AS source_meta,
-          EXISTS(
-            SELECT 1 FROM own_specialists_registry reg
-            WHERE reg.specialist_id = s.id
-              AND reg.is_active = TRUE
-              AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
-          ) AS is_own_bench_source
+          {own_bench_condition} AS is_own_bench_source
         FROM specialists s
         WHERE s.status='active'
           AND (s.expires_at IS NULL OR s.expires_at > NOW())
+          {scope_filter}
         ORDER BY s.updated_at DESC
         """
     )
@@ -2322,6 +2329,73 @@ def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
     with engine.begin() as connection:
         rows = connection.execute(sql).mappings().all()
     return [_hydrate_match_entity(dict(row), entity_type="vacancy") for row in rows]
+
+
+def _live_match_item_from_ranked(vacancy: dict[str, Any], specialist: dict[str, Any], rank: int) -> dict[str, Any]:
+    return _sanitize_match_payload(
+        {
+            "vacancy_id": vacancy.get("id"),
+            "specialist_id": specialist.get("id"),
+            "similarity_score": specialist.get("sim"),
+            "rank": rank,
+            "created_at": None,
+            "vacancy_role": vacancy.get("role"),
+            "vacancy_company": vacancy.get("company"),
+            "vacancy_stack": vacancy.get("stack"),
+            "vacancy_grade": vacancy.get("grade"),
+            "vacancy_status": "active",
+            "vacancy_rate_min": vacancy.get("rate_min"),
+            "vacancy_rate_max": vacancy.get("rate_max"),
+            "vacancy_currency": vacancy.get("currency"),
+            "vacancy_location": vacancy.get("location"),
+            "vacancy_description": vacancy.get("description"),
+            "vacancy_original_text": vacancy.get("original_text"),
+            "vacancy_source_url": vacancy.get("url"),
+            "vacancy_source_display": vacancy.get("source_display"),
+            "vacancy_source_meta": vacancy.get("source_meta"),
+            "specialist_role": specialist.get("role"),
+            "specialist_stack": specialist.get("stack"),
+            "specialist_grade": specialist.get("grade"),
+            "specialist_status": "active",
+            "specialist_rate_min": specialist.get("rate_min"),
+            "specialist_rate_max": specialist.get("rate_max"),
+            "specialist_currency": specialist.get("currency"),
+            "specialist_location": specialist.get("location"),
+            "specialist_description": specialist.get("description"),
+            "specialist_original_text": specialist.get("original_text"),
+            "specialist_source_url": specialist.get("url"),
+            "specialist_source_display": specialist.get("source_display"),
+            "specialist_source_meta": specialist.get("source_meta"),
+            "is_internal": specialist.get("is_internal"),
+            "is_own_bench_source": specialist.get("is_own_bench_source"),
+            "score_components": specialist.get("score_components"),
+        }
+    )
+
+
+def list_live_own_bench_matches(engine, *, limit: int = 20, own_bench_url: Optional[str] = None) -> list[dict[str, Any]]:
+    own_specialists = list_active_specialists_for_matching(
+        engine,
+        own_bench_url=own_bench_url,
+        source_scope="own",
+    )
+    if not own_specialists:
+        return []
+
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for vacancy in list_active_vacancies_for_matching(engine):
+        ranked_hits, _ = rank_specialist_hits(vacancy, own_specialists)
+        for hit in ranked_hits[:5]:
+            if float(hit.get("sim") or 0.0) < MATCH_THRESHOLD:
+                continue
+            key = (str(vacancy.get("id") or ""), str(hit.get("id") or ""))
+            if not key[0] or not key[1] or key in seen:
+                continue
+            seen.add(key)
+            out.append(_live_match_item_from_ranked(vacancy, hit, len(out) + 1))
+    out.sort(key=lambda item: float(item.get("similarity_score") or 0.0), reverse=True)
+    return out[: max(1, min(int(limit), 1000))]
 
 
 def build_manual_query_entity(text_value: str, *, mode: str, rate_value: int | None = None) -> tuple[dict[str, Any], dict[str, Any] | None]:
