@@ -32,6 +32,7 @@ from app.services.partner_companies import extract_partner_company_sources_from_
 from app.services.audit_log import write_audit_event
 from app.utils.telegram_proxy import get_telegram_requests_proxies
 from app.use_cases import imports as import_use_cases
+from app.use_cases import extraction as extraction_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases.dashboard import load_dashboard_activity
 from app.use_cases.dev_seed import seed_demo_data
@@ -478,6 +479,88 @@ async def _backfill_telegram_sources_once(limit: int = 1000) -> dict[str, int]:
     return {"channels": channels_count, "saved_messages": saved_messages}
 
 
+def _same_json_stack(left: object, right: object) -> bool:
+    def _normalize(value: object) -> list[str]:
+        raw_values = value if isinstance(value, list) else [value]
+        out: list[str] = []
+        for item in raw_values:
+            text_value = str(item or "").strip()
+            if text_value:
+                out.append(text_value.casefold())
+        return out
+
+    return _normalize(left) == _normalize(right)
+
+
+def _repair_saved_vacancy_for_matching(engine, vacancy: dict[str, object]) -> dict[str, object]:
+    raw_text = str(vacancy.get("original_text") or "").strip()
+    vacancy_id = str(vacancy.get("id") or "").strip()
+    if not raw_text or not vacancy_id:
+        return vacancy
+
+    normalized = extraction_use_cases.normalize_vacancy_item(dict(vacancy), raw_text)
+    next_values = {
+        "role": normalized.get("role") if normalized.get("role") and normalized.get("role") != "Unknown" else vacancy.get("role"),
+        "stack": normalized.get("stack") or vacancy.get("stack") or [],
+        "grade": normalized.get("grade") or vacancy.get("grade"),
+        "rate_min": normalized.get("rate_min"),
+        "rate_max": normalized.get("rate_max"),
+        "currency": normalized.get("currency") or vacancy.get("currency"),
+        "company": normalized.get("company") or vacancy.get("company"),
+        "location": normalized.get("location") or vacancy.get("location"),
+    }
+
+    changed = False
+    for key, next_value in next_values.items():
+        current_value = vacancy.get(key)
+        if key == "stack":
+            if not _same_json_stack(current_value, next_value):
+                changed = True
+                break
+            continue
+        if str(current_value or "").strip() != str(next_value or "").strip():
+            changed = True
+            break
+
+    if not changed:
+        return vacancy
+
+    update_sql = text(
+        """
+        UPDATE vacancies
+        SET role = CAST(:role AS text),
+            stack = CAST(:stack AS jsonb),
+            grade = CAST(:grade AS varchar),
+            rate_min = :rate_min,
+            rate_max = :rate_max,
+            currency = CAST(:currency AS varchar),
+            company = CAST(:company AS text),
+            location = CAST(:location AS text),
+            updated_at = NOW()
+        WHERE id = CAST(:vacancy_id AS uuid)
+        """
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            update_sql,
+            {
+                "vacancy_id": vacancy_id,
+                "role": next_values["role"],
+                "stack": json.dumps(next_values["stack"], ensure_ascii=False),
+                "grade": next_values["grade"],
+                "rate_min": next_values["rate_min"],
+                "rate_max": next_values["rate_max"],
+                "currency": next_values["currency"],
+                "company": next_values["company"],
+                "location": next_values["location"],
+            },
+        )
+
+    repaired = {**vacancy, **next_values}
+    repaired["embedding_text"] = None
+    return repaired
+
+
 def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> MatchingRebuildResponse:
     own_bench_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
     specialists = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=own_bench_url)
@@ -485,6 +568,7 @@ def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> Matchin
     updated_matches = 0
     effective_limit = FULL_REFRESH_LIMIT if limit <= 0 else max(1, min(limit, FULL_REFRESH_LIMIT))
     for vacancy in list_vacancies(engine, limit=effective_limit, offset=0):
+        vacancy = _repair_saved_vacancy_for_matching(engine, vacancy)
         query_emb = vacancy.get("embedding_text")
         search_text = build_search_text(vacancy)
         query_embedding = _parse_embedding_text(query_emb) if query_emb else None
