@@ -11,7 +11,7 @@ from app.services.match_catalog import detect_primary_catalog_profile
 
 MATCH_THRESHOLD = 0.55
 
-_MOJIBAKE_RE = re.compile(r"[ÐÑ]|Р[А-яA-Za-zЁё]|С[А-яA-Za-zЁё]|вЂ|Ѓ|�")
+_MOJIBAKE_RE = re.compile(r"[ÐÑ�]|вЂ|[Ѐ-ЏЌќѓµ¶°·№‚“”]")
 
 _MATCH_PRIMARY_EXACT_ALIASES = {
     "reactnative": "reactnative",
@@ -1926,10 +1926,13 @@ def list_stored_specialist_matches_for_vacancy(
     for row in rows:
         stored_score = max(0.0, min(1.0, float(row.get("similarity_score") or 0.0)))
         hit = _hydrate_match_entity(dict(row), entity_type="specialist")
+        stored_rate_score = _budget_alignment_score(_rate_anchor(vacancy), _rate_anchor(hit))
         ranked = rank_specialist_hit(vacancy, hit)
         if ranked:
             components = dict(ranked.get("score_components") or {})
             components["stored_match_score"] = stored_score
+            if components.get("rate_score") is None:
+                components["rate_score"] = stored_rate_score
             ranked["score_components"] = components
             ranked["sim"] = stored_score or float(ranked.get("sim") or 0.0)
             ranked["stored_match_rank"] = row.get("rank")
@@ -1941,6 +1944,7 @@ def list_stored_specialist_matches_for_vacancy(
         fallback["score_components"] = {
             "final_score": stored_score,
             "stored_match_score": stored_score,
+            "rate_score": stored_rate_score,
             "stack_overlap": [],
         }
         out.append(fallback)

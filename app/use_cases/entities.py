@@ -11,7 +11,7 @@ from app.services.role_catalog import load_role_dictionary, map_role
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_setting
 from app.use_cases import matching as matching_use_cases
 
-_MOJIBAKE_RE = re.compile(r"[ÐÑ]|Р[А-яA-Za-zЁё]|С[А-яA-Za-zЁё]|вЂ|Ѓ|�")
+_MOJIBAKE_RE = re.compile(r"[ÐÑ�]|вЂ|[Ѐ-ЏЌќѓµ¶°·№‚“”]")
 
 
 def _parse_embedding_text(value: Any) -> list[float]:
@@ -961,11 +961,14 @@ def _score_explanation(hit: dict[str, Any]) -> str:
     final_score = hit.get("sim")
     if final_score is None:
         final_score = components.get("final_score")
+    detail_keys = ("primary_score", "stack_score", "secondary_score", "grade_score", "location_score", "semantic_score")
     if components.get("stored_match_score") is not None and not any(
-        components.get(key) is not None
-        for key in ("primary_score", "stack_score", "secondary_score", "grade_score", "rate_score", "location_score", "semantic_score")
+        components.get(key) is not None for key in detail_keys
     ):
-        return f"Итог {_component_percent(final_score)}%: сохранённое совпадение для этой вакансии из таблицы matches."
+        explanation = f"Итог {_component_percent(final_score)}%: сохранённое совпадение для этой вакансии из таблицы matches."
+        if components.get("rate_score") is not None:
+            explanation += f" Ставка {_component_percent(components.get('rate_score'))}%."
+        return explanation
     parts = [
         f"роль {_component_percent(components.get('primary_score'))}%",
         f"стек {_component_percent(components.get('stack_score'))}%",
@@ -1105,6 +1108,28 @@ def _manual_item_from_vacancy(hit: dict[str, Any]) -> dict[str, Any]:
 
 
 def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 10, rate: int | None = None) -> dict[str, Any]:
+    if not str(text_value or "").strip():
+        if mode == "vacancy":
+            return {
+                "mode": mode,
+                "title": "Топ-10 специалистов под вакансию",
+                "description": "Нет текста для анализа: вставьте текст вакансии, чтобы ручной прогон использовал активный бенч и сохранённые совпадения.",
+                "matched_profile": None,
+                "items": [],
+                "sections": [
+                    {"id": "own", "title": "Наш бенч", "empty_text": "Нет специалиста", "items": []},
+                    {"id": "partner", "title": "Партнёрский бенч", "empty_text": "Нет специалиста", "items": []},
+                ],
+            }
+        return {
+            "mode": mode,
+            "title": "Топ-10 вакансий для специалиста",
+            "description": "Нет текста для анализа: вставьте описание специалиста, чтобы ручной прогон использовал активные вакансии.",
+            "matched_profile": None,
+            "items": [],
+            "sections": [{"id": "vacancies", "title": "Вакансии", "empty_text": "Совпадений нет", "items": []}],
+        }
+
     query_entity, profile = matching_use_cases.build_manual_query_entity(text_value, mode=mode, rate_value=rate)
     matched_profile = _matched_profile_label(query_entity, profile)
 
@@ -1113,6 +1138,8 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
         matched_vacancy = matching_use_cases.find_active_vacancy_for_manual_text(engine, text_value)
         if matched_vacancy:
             query_entity = matched_vacancy
+            if rate is not None:
+                query_entity = {**matched_vacancy, "rate_min": int(rate), "rate_max": int(rate)}
             matched_profile = _matched_profile_label(query_entity, profile)
             stored_hits = matching_use_cases.list_stored_specialist_matches_for_vacancy(
                 engine,

@@ -1,6 +1,8 @@
 from app.services.match_catalog import detect_primary_catalog_profile
+from app.use_cases.entities import _clean_text as clean_entity_text, _score_explanation
 from app.use_cases.matching import (
     _manual_lookup_is_confident,
+    _manual_lookup_normalize,
     _manual_lookup_similarity,
     _stack_match_details,
     build_manual_query_entity,
@@ -18,6 +20,30 @@ def test_build_manual_query_entity_uses_legacy_fallback_for_designer():
     _, profile = build_manual_query_entity("РќСѓР¶РµРЅ РґРёР·Р°Р№РЅРµСЂ UX/UI, Figma", mode="vacancy")
     assert profile is not None
     assert profile["id"] == "designer"
+
+
+def test_cyrillic_manual_text_is_not_treated_as_mojibake():
+    normalized = _manual_lookup_normalize("Роль: Системный аналитик, интеграции SAP")
+
+    assert clean_entity_text("Системный аналитик") == "Системный аналитик"
+    assert "системный" in normalized
+    assert "аналитик" in normalized
+    assert "sap" in normalized
+
+
+def test_stored_match_score_explanation_does_not_show_empty_component_breakdown():
+    explanation = _score_explanation({
+        "sim": 0.74,
+        "score_components": {
+            "stored_match_score": 0.74,
+            "rate_score": 1.0,
+            "stack_overlap": [],
+        },
+    })
+
+    assert "сохранённое совпадение" in explanation
+    assert "Ставка 100%" in explanation
+    assert "роль 0%" not in explanation
 
 
 def test_catalog_profiles_require_exact_same_direction_in_main_matching():
