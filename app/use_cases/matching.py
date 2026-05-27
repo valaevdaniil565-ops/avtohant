@@ -419,6 +419,14 @@ def _parse_json_object(value: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "t", "yes", "y", "on"}
+
+
 def _parse_json_list(value: Any) -> list[Any]:
     if isinstance(value, list):
         return value
@@ -651,6 +659,8 @@ def _hydrate_match_entity(item: dict[str, Any], *, entity_type: str) -> dict[str
     hydrated["source_display"] = source_display
     if entity_type == "specialist":
         hydrated["specialist_source_meta"] = source_meta
+        hydrated["is_internal"] = _truthy(hydrated.get("is_internal"))
+        hydrated["is_own_bench_source"] = _truthy(hydrated.get("is_own_bench_source")) or hydrated["is_internal"]
     if entity_type == "vacancy":
         hydrated["vacancy_source_meta"] = source_meta
     return hydrated
@@ -1365,11 +1375,14 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
             FROM specialists s
             WHERE s.status='active'
               AND (s.expires_at IS NULL OR s.expires_at > NOW())
-              AND EXISTS(
-                SELECT 1 FROM own_specialists_registry reg
-                WHERE reg.specialist_id = s.id
-                  AND reg.is_active = TRUE
-                  AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
+              AND (
+                COALESCE(s.is_internal, FALSE) = TRUE
+                OR EXISTS(
+                  SELECT 1 FROM own_specialists_registry reg
+                  WHERE reg.specialist_id = s.id
+                    AND reg.is_active = TRUE
+                    AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
+                )
               )
             ORDER BY s.updated_at DESC
             LIMIT :limit
@@ -1674,7 +1687,7 @@ def rank_vacancy_hits(bench: Any, hits: list[dict[str, Any]]) -> list[dict[str, 
 
 
 def extract_own_bench_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [hit for hit in hits if bool(hit.get("is_own_bench_source"))]
+    return [hit for hit in hits if _truthy(hit.get("is_own_bench_source")) or _truthy(hit.get("is_internal"))]
 
 
 def upsert_matches(engine, vacancy_id: str, specialist_hits: list[dict[str, Any]]) -> None:

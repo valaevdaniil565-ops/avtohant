@@ -131,6 +131,15 @@ def test_own_bench_block_uses_source_marker():
     assert "Python Dev" in block
 
 
+def test_own_bench_extract_keeps_internal_specialists_without_registry_marker():
+    hits = [
+        {"id": "own-internal", "is_internal": True, "is_own_bench_source": False},
+        {"id": "partner", "is_internal": False, "is_own_bench_source": False},
+    ]
+
+    assert [hit["id"] for hit in _extract_own_bench_hits(hits)] == ["own-internal"]
+
+
 def test_own_bench_block_empty_text():
     assert format_own_bench_block([]) == "<b>НАШ БЕНЧ</b>\nНа нашем бенче нет подходящих специалистов."
 

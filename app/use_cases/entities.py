@@ -999,6 +999,10 @@ def _matched_profile_label(query_entity: dict[str, Any], profile: dict[str, Any]
     return stack[0][:120] if stack else None
 
 
+def _is_own_bench_hit(hit: dict[str, Any]) -> bool:
+    return bool(hit.get("is_own_bench_source")) or bool(hit.get("is_internal"))
+
+
 def _extract_manual_specialist_card_details(hit: dict[str, Any]) -> dict[str, str]:
     source_display = _repair_text_value(hit.get("source_display")) or str(hit.get("source_display") or "").strip()
     original_text = _repair_text_value(hit.get("original_text")) or str(hit.get("original_text") or "").strip()
@@ -1150,8 +1154,8 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
             if rate is not None:
                 stored_hits = [hit for hit in stored_hits if float((hit.get("score_components") or {}).get("rate_score") or 0.0) > 0.0]
             if stored_hits:
-                own_hits = [hit for hit in stored_hits if bool(hit.get("is_own_bench_source"))][:limit]
-                partner_hits = [hit for hit in stored_hits if not bool(hit.get("is_own_bench_source"))][:limit]
+                own_hits = [hit for hit in stored_hits if _is_own_bench_hit(hit)][:limit]
+                partner_hits = [hit for hit in stored_hits if not _is_own_bench_hit(hit)][:limit]
                 own_items = [_manual_item_from_specialist(hit, source_bucket="own", source_bucket_label="Наш бенч") for hit in own_hits]
                 partner_items = [_manual_item_from_specialist(hit, source_bucket="partner", source_bucket_label="Партнёрский бенч") for hit in partner_hits]
                 return {
@@ -1170,8 +1174,8 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
         filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
         if rate is not None:
             filtered = [hit for hit in filtered if float((hit.get("score_components") or {}).get("rate_score") or 0.0) > 0.0]
-        own_hits = [hit for hit in filtered if bool(hit.get("is_own_bench_source"))][:limit]
-        partner_hits = [hit for hit in filtered if not bool(hit.get("is_own_bench_source"))][:limit]
+        own_hits = [hit for hit in filtered if _is_own_bench_hit(hit)][:limit]
+        partner_hits = [hit for hit in filtered if not _is_own_bench_hit(hit)][:limit]
         own_items = [_manual_item_from_specialist(hit, source_bucket="own", source_bucket_label="Наш бенч") for hit in own_hits]
         partner_items = [_manual_item_from_specialist(hit, source_bucket="partner", source_bucket_label="Партнёрский бенч") for hit in partner_hits]
         return {
