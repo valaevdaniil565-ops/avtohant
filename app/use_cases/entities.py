@@ -1205,7 +1205,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
                 }
         all_hits = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=_resolve_own_bench_url(engine))
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(query_entity, all_hits)
-        filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
+        filtered = [hit for hit in ranked_hits if matching_use_cases.passes_match_threshold(hit)]
         if rate is not None:
             filtered = [hit for hit in filtered if float((hit.get("score_components") or {}).get("rate_score") or 0.0) > 0.0]
         own_hits = [hit for hit in filtered if _is_own_bench_hit(hit)][:limit]
@@ -1227,7 +1227,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
     title = "Топ-10 вакансий для специалиста"
     all_hits = matching_use_cases.list_active_vacancies_for_matching(engine)
     ranked_hits = matching_use_cases.rank_vacancy_hits(query_entity, all_hits)
-    filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
+    filtered = [hit for hit in ranked_hits if matching_use_cases.passes_match_threshold(hit)]
     if rate is not None:
         filtered = [hit for hit in filtered if float((hit.get("score_components") or {}).get("rate_score") or 0.0) > 0.0]
     filtered = filtered[:limit]

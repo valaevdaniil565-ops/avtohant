@@ -1,4 +1,38 @@
 from backend.app.api.routes import matches
+from app.use_cases import matching as matching_use_cases
+
+
+def test_own_bench_match_threshold_is_lower_than_partner_threshold():
+    own_hit = {
+        "sim": matching_use_cases.OWN_BENCH_MATCH_THRESHOLD,
+        "is_own_bench_source": True,
+    }
+    partner_hit = {
+        "sim": matching_use_cases.OWN_BENCH_MATCH_THRESHOLD,
+        "is_own_bench_source": False,
+    }
+
+    assert matching_use_cases.passes_match_threshold(own_hit)
+    assert not matching_use_cases.passes_match_threshold(partner_hit)
+
+
+def test_rank_specialist_hits_marks_source_based_own_bench():
+    ranked, has_own = matching_use_cases.rank_specialist_hits(
+        {"role": "Python Developer", "stack": ["Python"], "grade": "Middle"},
+        [
+            {
+                "id": "own-source",
+                "role": "Python Developer",
+                "stack": ["Python"],
+                "grade": "Middle",
+                "is_internal": False,
+                "is_own_bench_source": True,
+            }
+        ],
+    )
+
+    assert [hit["id"] for hit in ranked] == ["own-source"]
+    assert has_own is True
 
 
 def test_list_matches_default_supplements_own_scope(monkeypatch):

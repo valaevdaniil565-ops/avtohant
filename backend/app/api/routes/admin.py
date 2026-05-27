@@ -503,7 +503,7 @@ def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> Matchin
         # every unrelated specialist on every full refresh.
         candidate_pool = _select_matching_candidates(vacancy, vector_hits, specialists)
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(vacancy, candidate_pool)
-        ranked_hits = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
+        ranked_hits = [hit for hit in ranked_hits if matching_use_cases.passes_match_threshold(hit)]
         matching_use_cases.upsert_matches(engine, str(vacancy["id"]), ranked_hits)
         processed_vacancies += 1
         updated_matches += len(ranked_hits)

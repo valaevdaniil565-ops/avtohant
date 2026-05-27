@@ -10,6 +10,7 @@ from app.integrations.mcp_source_fetcher.client import MCPSourceFetcherClient
 from app.services.match_catalog import detect_primary_catalog_profile
 
 MATCH_THRESHOLD = 0.55
+OWN_BENCH_MATCH_THRESHOLD = 0.45
 
 
 def _own_bench_specialist_condition_sql(*, include_own_url: bool = True, specialist_alias: str = "s") -> str:
@@ -57,6 +58,18 @@ def _source_scope_filter_sql(source_scope: Optional[str], own_condition: str) ->
     if source_scope == "partner":
         return f"AND NOT {own_condition}"
     return ""
+
+
+def is_own_bench_hit(hit: dict[str, Any]) -> bool:
+    return _truthy(hit.get("is_own_bench_source")) or _truthy(hit.get("is_internal"))
+
+
+def match_threshold_for_hit(hit: dict[str, Any]) -> float:
+    return OWN_BENCH_MATCH_THRESHOLD if is_own_bench_hit(hit) else MATCH_THRESHOLD
+
+
+def passes_match_threshold(hit: dict[str, Any]) -> bool:
+    return float(hit.get("sim") or 0.0) >= match_threshold_for_hit(hit)
 
 _MOJIBAKE_RE = re.compile(r"[ÐÑ�]|вЂ|[Ѐ-ЏЌќѓµ¶°·№‚“”]")
 
@@ -1660,7 +1673,7 @@ def rank_specialist_hits(vacancy: Any, hits: list[dict[str, Any]]) -> tuple[list
     out = sorted(eligible, key=lambda hit: tuple(hit.get("_match_sort_key") or (0, 0, 0, 0, 0, 0, 0)), reverse=True)
     for hit in out:
         hit.pop("_match_sort_key", None)
-    return out, any(bool(hit.get("is_internal")) for hit in out)
+    return out, any(is_own_bench_hit(hit) for hit in out)
 
 
 def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -2387,7 +2400,7 @@ def list_live_own_bench_matches(engine, *, limit: int = 20, own_bench_url: Optio
     for vacancy in list_active_vacancies_for_matching(engine):
         ranked_hits, _ = rank_specialist_hits(vacancy, own_specialists)
         for hit in ranked_hits[:5]:
-            if float(hit.get("sim") or 0.0) < MATCH_THRESHOLD:
+            if not passes_match_threshold(hit):
                 continue
             key = (str(vacancy.get("id") or ""), str(hit.get("id") or ""))
             if not key[0] or not key[1] or key in seen:
