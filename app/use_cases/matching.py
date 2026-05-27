@@ -370,6 +370,42 @@ _WORK_FORMAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("office", re.compile(r"(?i)\b(office|onsite|on-site|on site|офис\w*|на месте)\b")),
 )
 _URLISH_RE = re.compile(r"(?i)(https?://|docs\.google\.com/|t\.me/)")
+_FAMILY_ROLE_SPLIT_RE = re.compile(r"(?i)\s+(?:требования|обязанности|задачи|условия|описание|детальнее)\s*:")
+_FAMILY_ROLE_PREFIX_RE = re.compile(r"(?i)^(?:запрос\s+\d{4,8}|вакансия|ищем|нужен|нужна|требуется)\s*[:\-–—]?\s*")
+_FAMILY_MATCHABLE = {
+    "java",
+    "go",
+    "python",
+    "php",
+    "react",
+    "qa_manual",
+    "aqa",
+    "uxui",
+    "devops",
+    "pm",
+    "dotnet",
+    "sap",
+    "1c",
+    "fullstack",
+    "frontend_other",
+    "data_engineer",
+    "data_science",
+    "analyst",
+}
+_STRICT_FAMILY_CORE_TOKENS = {
+    "data_engineer": {"clickhouse", "airflow", "spark", "kafka", "hadoop", "hdfs", "dwh", "etl", "greenplum"},
+    "data_science": {"nlp", "llm", "pytorch", "tensorflow", "machinelearning", "datascience"},
+    "dotnet": {"dotnet", "csharp", "aspnet"},
+    "frontend_other": {"angular", "vue"},
+    "aqa": {"aqa", "selenium", "playwright", "cypress", "autotests", "junit"},
+}
+_VACANCY_DIGEST_MARKERS = (
+    "актуальные запросы",
+    "делюсь нашим бенч",
+    "нашим бенч",
+    "наш бенч",
+    "не смотрим перекуп",
+)
 _MATCH_REF_NAME_RE = re.compile(r"(?im)^(?:Имя|Name|Column 1)\s*:\s*(.+?)\s*$")
 _MATCH_REF_ROW_RE = re.compile(r"(?im)^Row:\s*(\d+)\s*$")
 _MATCH_REF_URL_RE = re.compile(r"(?im)^External source URL:\s*(.+?)\s*$")
@@ -1064,6 +1100,228 @@ def _build_stack_profile(entity_or_stack: Any, *, entity_kind: str = "GENERIC") 
     }
 
 
+def _family_normalize_text(value: Any) -> str:
+    text_value = _family_readable_text(value)
+    text_value = str(text_value or value or "").strip().lower().replace("ё", "е").replace("1с", "1c")
+    text_value = text_value.replace("qа", "qa").replace("qА", "qa")
+    text_value = re.sub(r"[^a-z0-9а-я+#.]+", " ", text_value, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", text_value).strip()
+
+
+def _family_readable_text(value: Any) -> str:
+    text_value = str(value or "").strip()
+    if not text_value:
+        return ""
+    candidates = [text_value]
+    for encoding in ("cp1251", "latin1"):
+        try:
+            repaired = text_value.encode(encoding, errors="ignore").decode("utf-8", errors="ignore").strip()
+        except Exception:
+            repaired = ""
+        if repaired:
+            candidates.append(repaired)
+
+    bad_markers = ("Ð", "Ñ", "�", "вЂ", "ðŸ", "â€¢")
+
+    def _score(candidate: str) -> int:
+        cyr = len(re.findall(r"[А-Яа-яЁё]", candidate))
+        lat = len(re.findall(r"[A-Za-z]", candidate))
+        penalty = 1000 if any(marker in candidate for marker in bad_markers) else 0
+        return cyr + lat - penalty
+
+    return max(candidates, key=_score)
+
+
+def _family_iter_texts(value: Any) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, list):
+        raw_values = value
+    elif isinstance(value, tuple):
+        raw_values = list(value)
+    else:
+        raw_values = [value]
+    out: list[str] = []
+    for raw in raw_values:
+        text_value = _family_readable_text(raw)
+        if not text_value:
+            continue
+        for part in re.split(r"[\n,;/|]+", text_value):
+            cleaned = part.strip()
+            if cleaned:
+                out.append(cleaned)
+    return out
+
+
+def _family_role_head(value: Any) -> str:
+    candidate = _family_readable_text(value)
+    candidate = re.sub(r"^[=\~\-\—\•\*🟡🟢🔴⚪️\s]+", "", candidate)
+    candidate = _FAMILY_ROLE_PREFIX_RE.sub("", candidate).strip()
+    candidate = _FAMILY_ROLE_SPLIT_RE.split(candidate, maxsplit=1)[0].strip()
+    candidate = re.split(r"(?i)\s+(?:заказчик|клиент|компания)\s*[:\-–—]", candidate, maxsplit=1)[0].strip()
+    return candidate.strip(" \t\r\n-–—:;,.")[:255]
+
+
+def _business_family_from_role(role_text: Any) -> Optional[str]:
+    normalized = f" {_family_normalize_text(_family_role_head(role_text))} "
+    if not normalized.strip():
+        return None
+    if re.search(r"\b(1c|1с)\b", normalized):
+        return "1c"
+    if re.search(r"\b(sap|abap)\b", normalized):
+        return "sap"
+    if re.search(r"\b(?:data\s*/\s*bi|data|bi)\s+analyst\b", normalized):
+        return "analyst"
+    if "аналитик" in normalized or "system analyst" in normalized or "business analyst" in normalized:
+        return "analyst"
+    if re.search(r"\b(data engineer|dwh|etl)\b", normalized) or "инженер data" in normalized:
+        return "data_engineer"
+    if re.search(r"\b(data scientist|ai|ml|nlp|r&d)\b", normalized):
+        return "data_science"
+    if re.search(r"\b(aqa|sdet|test automation)\b", normalized) or re.search(r"авто(?:тест|матиз)", normalized):
+        return "aqa"
+    if re.search(r"\b(manual qa|qa manual)\b", normalized) or ("ручн" in normalized and "тест" in normalized):
+        return "qa_manual"
+    if re.search(r"\bqa\b", normalized) or "тестиров" in normalized:
+        return "qa_manual"
+    if re.search(r"\b(fullstack|full stack|full-stack|bitrix)\b", normalized):
+        return "fullstack"
+    if re.search(r"\b(dotnet|\.net|c#|csharp)\b", normalized):
+        return "dotnet"
+    if re.search(r"\b(angular|vue)\b", normalized):
+        return "frontend_other"
+    if re.search(r"\b(react|frontend|front end|front)\b", normalized) or "фронт" in normalized:
+        return "react"
+    if re.search(r"\bjava\b(?!\s*script)", normalized):
+        return "java"
+    if re.search(r"\b(go|golang)\b", normalized):
+        return "go"
+    if re.search(r"\bpython\b", normalized) or "питон" in normalized:
+        return "python"
+    if re.search(r"\bphp\b", normalized):
+        return "php"
+    if re.search(r"\b(devops|sre)\b", normalized) or "сист админ" in normalized or "системн админ" in normalized:
+        return "devops"
+    if re.search(r"\b(project manager|product owner|product manager|pm|po|scrum master)\b", normalized):
+        return "pm"
+    if "руководител" in normalized and "проект" in normalized:
+        return "pm"
+    if re.search(r"\bux\s*ui\b|\bui\s*ux\b", normalized) or "дизайн" in normalized or "designer" in normalized:
+        return "uxui"
+    return None
+
+
+def _business_family_from_text(text_value: Any, *, compact_only: bool = False) -> Optional[str]:
+    text = f" {_family_normalize_text(text_value)} "
+    if not text.strip():
+        return None
+    if compact_only and len(text.split()) > 8:
+        return None
+    checks: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("aqa", (" aqa ", "автотест", "автоматизатор", "sdet")),
+        ("qa_manual", ("manual qa", "qa manual", "ручн", "тестиров")),
+        ("data_engineer", ("data engineer", " dwh ", " etl ", " spark ", " airflow ", " clickhouse ", " greenplum ", " hdfs ")),
+        ("data_science", ("data scientist", " nlp ", " ml ", " llm ", "pytorch", "tensorflow")),
+        ("dotnet", (" dotnet ", " .net ", " c# ", " csharp ")),
+        ("java", (" java ", " spring ", " camunda ")),
+        ("go", (" go ", " golang ")),
+        ("react", (" react ",)),
+        ("frontend_other", (" angular ", " vue ")),
+        ("uxui", (" ux ", " ui ", " ux ui ", " ui ux ", " figma ", "дизайн", "прототип")),
+        ("devops", (" devops ", " sre ", " linux ", " docker ", " kubernetes ", " k8s ", " terraform ", " ansible ")),
+        ("pm", (" рп ", "project manager", "scrum", "kanban", "agile")),
+        ("python", (" python ", "питон")),
+        ("php", (" php ",)),
+        ("sap", (" sap ", " abap ")),
+        ("1c", (" 1c ",)),
+    )
+    for family, markers in checks:
+        if any(marker in text for marker in markers):
+            return family
+    return None
+
+
+def _is_vacancy_digest_noise(entity: dict[str, Any]) -> bool:
+    text = _family_normalize_text(
+        " ".join(
+            [
+                _family_readable_text(entity.get("role")),
+                _family_readable_text(entity.get("description")),
+                _family_readable_text(entity.get("original_text")),
+            ]
+        )
+    )
+    return any(marker in text for marker in _VACANCY_DIGEST_MARKERS)
+
+
+def _business_family_for_entity(entity_or_hit: Any, *, entity_kind: str) -> Optional[str]:
+    entity = dict(entity_or_hit) if isinstance(entity_or_hit, dict) else {"stack": entity_or_hit}
+    if entity_kind == "VACANCY" and _is_vacancy_digest_noise(entity):
+        return "noise"
+
+    role = entity.get("role")
+    role_family = _business_family_from_role(role)
+    stack_text = " ".join(_family_iter_texts(entity.get("stack")))
+    original = _family_readable_text(entity.get("original_text"))
+    description = _family_readable_text(entity.get("description"))
+    if entity_kind == "VACANCY" and role_family == "qa_manual":
+        combined = f" {_family_normalize_text(' '.join([str(role or ''), stack_text, original, description]))} "
+        role_norm = f" {_family_normalize_text(_family_role_head(role))} "
+        has_manual_role = " ручн" in role_norm or " manual " in role_norm
+        has_automation = any(
+            marker in combined
+            for marker in (
+                " автоматизац",
+                " автоматиз",
+                " автотест",
+                " автоест",
+                " test automation ",
+                " selenium ",
+                " playwright ",
+                " cypress ",
+                " sdet ",
+            )
+        )
+        if has_automation and not has_manual_role:
+            return "aqa"
+    if entity_kind == "VACANCY" and role_family == "react":
+        combined = f" {_family_normalize_text(' '.join([str(role or ''), stack_text, original, description]))} "
+        has_react = " react " in combined or " reactjs " in combined
+        has_other_frontend = " vue " in combined or " angular " in combined
+        if has_other_frontend and not has_react:
+            return "frontend_other"
+    if role_family:
+        return role_family
+
+    if original:
+        first_lines = "\n".join(line for line in original.splitlines()[:6] if line.strip())
+        role_family = _business_family_from_role(first_lines)
+        if role_family:
+            return role_family
+
+    if entity_kind == "BENCH":
+        family = _business_family_from_text(" ".join([str(role or ""), stack_text]), compact_only=True)
+        if family:
+            return family
+    return _business_family_from_text(" ".join([stack_text, original]), compact_only=False)
+
+
+def _business_family_gate(required_entity: Any, candidate_entity: Any, *, required_kind: str, candidate_kind: str) -> dict[str, Any]:
+    required_family = _business_family_for_entity(required_entity, entity_kind=required_kind)
+    candidate_family = _business_family_for_entity(candidate_entity, entity_kind=candidate_kind)
+    if not required_family:
+        return {"passes": True, "required_family": None, "candidate_family": candidate_family}
+    if required_family not in _FAMILY_MATCHABLE:
+        return {"passes": False, "required_family": required_family, "candidate_family": candidate_family}
+    if not candidate_family:
+        return {"passes": False, "required_family": required_family, "candidate_family": None}
+    return {
+        "passes": required_family == candidate_family,
+        "required_family": required_family,
+        "candidate_family": candidate_family,
+    }
+
+
 def _catalog_primary_label(profile: dict[str, list[str]]) -> Optional[str]:
     for value in profile.get("primary") or []:
         candidate = str(value or "").strip()
@@ -1129,6 +1387,41 @@ def _stack_match_details(required_entity: Any, candidate_entity: Any, *, require
         "required_meaningful_count": len(required_meaningful),
         "candidate_meaningful_count": len(candidate_meaningful),
     }
+
+
+def _apply_business_family_overlap(details: dict[str, Any], family_gate: dict[str, Any]) -> dict[str, Any]:
+    required_family = str(family_gate.get("required_family") or "").strip()
+    candidate_family = str(family_gate.get("candidate_family") or "").strip()
+    if not required_family or required_family != candidate_family:
+        return details
+
+    strict_core = _STRICT_FAMILY_CORE_TOKENS.get(required_family) or set()
+    required_core = {token for token in (details.get("required_meaningful") or []) if token in strict_core}
+    overlap_core = {token for token in (details.get("meaningful_overlap") or []) if token in strict_core}
+    if required_core and not overlap_core:
+        return details
+
+    family_token = f"family:{required_family}"
+    updated = dict(details)
+    required_profile = {**(updated.get("required_profile") or {})}
+    candidate_profile = {**(updated.get("candidate_profile") or {})}
+    required_profile["primary"] = _unique_keep_order([*(required_profile.get("primary") or []), family_token])
+    candidate_profile["primary"] = _unique_keep_order([*(candidate_profile.get("primary") or []), family_token])
+    updated["required_profile"] = required_profile
+    updated["candidate_profile"] = candidate_profile
+
+    overlap = _unique_keep_order([*(updated.get("overlap") or []), family_token])
+    meaningful_overlap = _unique_keep_order([*(updated.get("meaningful_overlap") or []), family_token])
+    required_meaningful = _unique_keep_order([*(updated.get("required_meaningful") or []), family_token])
+    candidate_meaningful = _unique_keep_order([*(updated.get("candidate_meaningful") or []), family_token])
+    updated["passes"] = True
+    updated["overlap"] = overlap
+    updated["meaningful_overlap"] = meaningful_overlap
+    updated["required_meaningful"] = required_meaningful
+    updated["candidate_meaningful"] = candidate_meaningful
+    updated["required_meaningful_count"] = len(required_meaningful)
+    updated["candidate_meaningful_count"] = len(candidate_meaningful)
+    return updated
 
 
 def _normalize_grade(value: Any) -> Optional[str]:
@@ -1341,11 +1634,12 @@ def _passes_stack_specificity(details: dict[str, Any]) -> bool:
     specific_overlap_count = len(_specific_overlap_tokens(details))
     required_specific_count = len(_specific_required_tokens(details))
     primary_score = _primary_role_score(details)
+    has_family_overlap = any(str(token).startswith("family:") for token in details.get("meaningful_overlap") or [])
     if required_specific_count > 0 and specific_overlap_count <= 0:
         return False
     if specific_overlap_count <= 0 and primary_score < 0.9:
         return False
-    if required_count >= 4 and overlap_count < 2:
+    if required_count >= 4 and overlap_count < 2 and not (has_family_overlap and primary_score >= 0.9):
         return False
     if required_count >= 3 and overlap_count < 1:
         return False
@@ -1629,7 +1923,13 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
 def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]]:
     if not _is_matchable_specialist_entity(hit):
         return None
-    details = _stack_match_details(vacancy, hit, required_kind="VACANCY", candidate_kind="BENCH")
+    family_gate = _business_family_gate(vacancy, hit, required_kind="VACANCY", candidate_kind="BENCH")
+    if not family_gate["passes"]:
+        return None
+    details = _apply_business_family_overlap(
+        _stack_match_details(vacancy, hit, required_kind="VACANCY", candidate_kind="BENCH"),
+        family_gate,
+    )
     if not _passes_stack_specificity(details):
         return None
     if not _work_format_compatible(vacancy, hit):
@@ -1668,6 +1968,8 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
         "final_score": final_score,
         "stack_overlap": details["overlap"],
         "catalog_profile": details["overlap"][0] if details["overlap"] else None,
+        "required_family": family_gate.get("required_family"),
+        "candidate_family": family_gate.get("candidate_family"),
     }
     ranked_hit["_match_sort_key"] = (
         final_score,
@@ -1693,7 +1995,13 @@ def rank_specialist_hits(vacancy: Any, hits: list[dict[str, Any]]) -> tuple[list
 
 
 def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]]:
-    details = _stack_match_details(bench, hit, required_kind="BENCH", candidate_kind="VACANCY")
+    family_gate = _business_family_gate(bench, hit, required_kind="BENCH", candidate_kind="VACANCY")
+    if not family_gate["passes"]:
+        return None
+    details = _apply_business_family_overlap(
+        _stack_match_details(bench, hit, required_kind="BENCH", candidate_kind="VACANCY"),
+        family_gate,
+    )
     if not _passes_stack_specificity(details):
         return None
     if not _work_format_compatible(bench, hit):
@@ -1732,6 +2040,8 @@ def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]
         "final_score": final_score,
         "stack_overlap": details["overlap"],
         "catalog_profile": details["overlap"][0] if details["overlap"] else None,
+        "required_family": family_gate.get("required_family"),
+        "candidate_family": family_gate.get("candidate_family"),
     }
     ranked_hit["_match_sort_key"] = (final_score, primary_score, stack_score, grade_score, rate_score, location_score, secondary_score, semantic_score)
     return ranked_hit

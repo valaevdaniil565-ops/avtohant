@@ -87,6 +87,169 @@ def test_rank_specialists_requires_specific_stack_when_vacancy_has_it():
     assert [h["id"] for h in ranked] == ["clickhouse-data"]
 
 
+def test_rank_specialists_uses_role_family_before_incidental_stack():
+    vacancy = {
+        "role": "Автотестировщик Middle",
+        "stack": ["Java", "SQL", "API"],
+        "grade": "Middle",
+        "description": "Разработка и поддержка автотестов, регрессионное тестирование",
+    }
+    hits = [
+        {"id": "java-dev", "role": "Java", "stack": ["Java"], "grade": "Middle", "sim": 0.95, "is_internal": True},
+        {"id": "manual-qa", "role": "Manual", "stack": ["Manual", "QA Engineer"], "grade": "Middle", "sim": 0.70, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert [h["id"] for h in ranked] == []
+
+
+def test_rank_specialists_treats_generic_qa_with_automation_as_aqa():
+    vacancy = {
+        "role": "QA Middle Senior",
+        "stack": ["Jira", "SQL", "API"],
+        "grade": "Middle",
+        "description": "От 2 лет чистой автоматизации, автотесты Java, интеграционное тестирование, CI/CD",
+    }
+    hits = [
+        {"id": "manual-qa", "role": "Manual", "stack": ["Manual", "QA Engineer"], "grade": "Middle", "sim": 0.70, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert ranked == []
+
+
+def test_rank_specialists_keeps_manual_qa_for_manual_testing():
+    vacancy = {
+        "role": "Ручной тестировщик Middle",
+        "stack": ["Jira", "Confluence"],
+        "grade": "Middle",
+        "description": "Опыт ручного тестирования веб- и мобильных приложений",
+    }
+    hits = [
+        {"id": "manual-qa", "role": "Manual", "stack": ["Manual", "QA Engineer"], "grade": "Middle", "sim": 0.70, "is_internal": True},
+        {"id": "java-dev", "role": "Java", "stack": ["Java"], "grade": "Middle", "sim": 0.95, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert [h["id"] for h in ranked] == ["manual-qa"]
+
+
+def test_rank_specialists_rejects_analyst_as_designer_even_with_figma():
+    vacancy = {
+        "role": "Бизнес аналитик Senior",
+        "stack": ["Jira", "Confluence", "Figma", "UML"],
+        "grade": "Senior",
+    }
+    hits = [
+        {"id": "designer", "role": "UX / UI", "stack": ["UX", "UI", "Figma"], "grade": "Middle", "sim": 0.92, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert ranked == []
+
+
+def test_rank_specialists_rejects_data_bi_analyst_as_project_manager():
+    vacancy = {
+        "role": "Data/BI analyst Senior в X5",
+        "stack": ["Jira", "Confluence", "SQL"],
+        "grade": "Senior",
+        "description": "Process/Task Mining, BI systems, Tableau, Power BI, Qlik, Agile Scrum",
+    }
+    hits = [
+        {"id": "pm", "role": "РП", "stack": ["Agile", "Scrum", "Jira"], "grade": "Senior", "sim": 0.92, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert ranked == []
+
+
+def test_rank_specialists_rejects_angular_and_fullstack_for_react_only_bench():
+    hits = [
+        {"id": "react", "role": "React", "stack": ["React", "Frontend Developer"], "grade": "Senior", "sim": 0.92, "is_internal": True},
+    ]
+
+    angular_ranked, _ = _rank_specialist_hits(
+        {"role": "Angular разработчик Middle", "stack": ["Angular", "TypeScript"], "grade": "Middle"},
+        hits,
+    )
+    fullstack_ranked, _ = _rank_specialist_hits(
+        {"role": "Full-stack разработчик Bitrix + Next.js", "stack": ["Bitrix", "Next.js", "React"], "grade": "Senior"},
+        hits,
+    )
+
+    assert angular_ranked == []
+    assert fullstack_ranked == []
+
+
+def test_rank_specialists_keeps_react_when_vacancy_stack_was_not_extracted():
+    vacancy = {
+        "role": "Разработчик Front (React) Senior в МосБиржа Требования: Опыт работы front разработчика от 5 лет",
+        "stack": [],
+        "grade": "Senior",
+        "description": "JavaScript React xBPM Docker Kubernetes GitLab CI-CD KYC процессы",
+    }
+    hits = [
+        {"id": "react-senior", "role": "React", "stack": ["React", "Frontend Developer"], "grade": "Senior", "sim": 0.78, "is_internal": True},
+        {"id": "react-middle", "role": "React", "stack": ["React", "Frontend Developer"], "grade": "Middle", "sim": 0.78, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert [h["id"] for h in ranked] == ["react-senior"]
+
+
+def test_rank_specialists_rejects_vue_frontend_for_react_only_bench():
+    vacancy = {
+        "role": "Frontend Middle+ в Металлургическая компания",
+        "stack": ["API"],
+        "grade": "Middle",
+        "description": "Опыт с Vue 3, TypeScript, HTML, web components и реактивной моделью состояния",
+    }
+    hits = [
+        {"id": "react", "role": "React", "stack": ["React", "Frontend Developer"], "grade": "Middle", "sim": 0.92, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert ranked == []
+
+
+def test_rank_specialists_rejects_digest_posts_as_vacancies():
+    vacancy = {
+        "role": "Актуальные запросы на 26.05 по ключевым заказчикам",
+        "stack": ["SQL"],
+        "grade": "Middle",
+        "description": "Не смотрим перекуп. Есть ручной QA, Senior, AQA инженеры и React разработчик",
+    }
+    hits = [
+        {"id": "manual-qa", "role": "Manual", "stack": ["Manual", "QA Engineer"], "grade": "Middle", "sim": 0.70, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert ranked == []
+
+
+def test_rank_specialists_keeps_product_designer_for_ux_ui_bench():
+    vacancy = {
+        "role": "Продуктовый дизайнер на Инвестиции Middle",
+        "stack": ["Figma", "UX", "UI", "Auto Layout"],
+        "grade": "Middle",
+    }
+    hits = [
+        {"id": "designer", "role": "UX / UI", "stack": ["UX", "UI", "Дизайнеры"], "grade": "Middle", "sim": 0.92, "is_internal": True},
+    ]
+
+    ranked, _ = _rank_specialist_hits(vacancy, hits)
+
+    assert [h["id"] for h in ranked] == ["designer"]
+
+
 def test_rank_specialists_prefers_business_fit_after_stack_match():
     vacancy = {"role": "Python Developer", "stack": ["Python"], "grade": "Senior", "rate_min": 2500, "location": "РФ"}
     hits = [
