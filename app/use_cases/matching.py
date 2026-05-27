@@ -1713,6 +1713,240 @@ def upsert_matches_reverse(engine, specialist_id: str, vacancy_hits: list[dict[s
             connection.execute(sql, {"vid": hit["id"], "sid": specialist_id, "score": float(hit.get("sim") or 0.0), "rank": rank})
 
 
+_MANUAL_LOOKUP_STOPWORDS = {
+    "для",
+    "или",
+    "как",
+    "что",
+    "это",
+    "над",
+    "под",
+    "при",
+    "без",
+    "опыт",
+    "работы",
+    "требования",
+    "обязанности",
+    "участвовать",
+    "работать",
+    "знание",
+    "знания",
+    "нужно",
+    "нужен",
+    "ищем",
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "that",
+    "this",
+    "requirements",
+    "responsibilities",
+}
+
+
+def _manual_lookup_normalize(value: Any) -> str:
+    text_value = _repair_text_value(value) or str(value or "").strip()
+    text_value = text_value.casefold().replace("ё", "е").replace("1с", "1c")
+    text_value = re.sub(r"[^0-9a-zа-я]+", " ", text_value)
+    return re.sub(r"\s+", " ", text_value).strip()
+
+
+def _manual_lookup_tokens(value: Any) -> set[str]:
+    normalized = _manual_lookup_normalize(value)
+    return {
+        token
+        for token in normalized.split()
+        if len(token) >= 3 and token not in _MANUAL_LOOKUP_STOPWORDS
+    }
+
+
+def _manual_lookup_similarity(query_text: Any, candidate_text: Any) -> tuple[float, int]:
+    query_norm = _manual_lookup_normalize(query_text)
+    candidate_norm = _manual_lookup_normalize(candidate_text)
+    if not query_norm or not candidate_norm:
+        return 0.0, 0
+    if len(query_norm) >= 80 and query_norm in candidate_norm:
+        return 1.0, len(_manual_lookup_tokens(query_norm))
+    if len(candidate_norm) >= 80 and candidate_norm in query_norm:
+        return 0.95, len(_manual_lookup_tokens(candidate_norm))
+    query_tokens = _manual_lookup_tokens(query_norm)
+    candidate_tokens = _manual_lookup_tokens(candidate_norm)
+    if not query_tokens or not candidate_tokens:
+        return 0.0, 0
+    overlap = query_tokens & candidate_tokens
+    overlap_count = len(overlap)
+    coverage = overlap_count / max(1, len(query_tokens))
+    precision = overlap_count / max(1, min(len(candidate_tokens), len(query_tokens) + 20))
+    jaccard = overlap_count / max(1, len(query_tokens | candidate_tokens))
+    return round(0.62 * coverage + 0.28 * precision + 0.10 * jaccard, 4), overlap_count
+
+
+def _manual_lookup_is_confident(score: float, overlap_count: int, query_text: Any) -> bool:
+    query_tokens_count = len(_manual_lookup_tokens(query_text))
+    if score >= 0.82 and overlap_count >= 5:
+        return True
+    if score >= 0.60 and overlap_count >= 8:
+        return True
+    if score >= 0.45 and overlap_count >= 14 and query_tokens_count >= 18:
+        return True
+    return False
+
+
+def find_active_vacancy_for_manual_text(engine, text_value: str, *, candidate_limit: int = 2000) -> Optional[dict[str, Any]]:
+    query_text = str(text_value or "").strip()
+    if not query_text:
+        return None
+    sql = text(
+        """
+        SELECT
+          v.id, v.role, v.stack::text AS stack, v.grade, v.rate_min, v.rate_max, v.currency, v.location, v.description, v.original_text,
+          0.0 AS sim,
+          (
+            SELECT COALESCE(src.external_url, src.message_url)
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS url,
+          (
+            SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_display,
+          (
+            SELECT src.source_meta::text
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_meta
+        FROM vacancies v
+        WHERE v.status='active'
+          AND (v.expires_at IS NULL OR v.expires_at > NOW())
+        ORDER BY v.updated_at DESC
+        LIMIT :candidate_limit
+        """
+    )
+    with engine.begin() as connection:
+        rows = connection.execute(sql, {"candidate_limit": max(100, min(int(candidate_limit), 10000))}).mappings().all()
+
+    best: dict[str, Any] | None = None
+    best_score = 0.0
+    best_overlap = 0
+    for row in rows:
+        candidate = _hydrate_match_entity(dict(row), entity_type="vacancy")
+        candidate_texts = [
+            candidate.get("original_text"),
+            candidate.get("description"),
+            " ".join(_iter_match_texts(candidate.get("stack"))),
+            candidate.get("role"),
+            candidate.get("source_display"),
+        ]
+        score, overlap_count = max(
+            (_manual_lookup_similarity(query_text, candidate_text) for candidate_text in candidate_texts if str(candidate_text or "").strip()),
+            default=(0.0, 0),
+            key=lambda item: (item[0], item[1]),
+        )
+        combined_score, combined_overlap = _manual_lookup_similarity(query_text, "\n".join(str(value or "") for value in candidate_texts))
+        if (combined_score, combined_overlap) > (score, overlap_count):
+            score, overlap_count = combined_score, combined_overlap
+        if (score, overlap_count) > (best_score, best_overlap):
+            best = candidate
+            best_score = score
+            best_overlap = overlap_count
+
+    if not best or not _manual_lookup_is_confident(best_score, best_overlap, query_text):
+        return None
+    best["manual_lookup_score"] = best_score
+    best["manual_lookup_overlap"] = best_overlap
+    return best
+
+
+def list_stored_specialist_matches_for_vacancy(
+    engine,
+    vacancy: dict[str, Any],
+    *,
+    limit: int = 50,
+    own_bench_url: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    vacancy_id = str((vacancy or {}).get("id") or "").strip()
+    if not vacancy_id:
+        return []
+    own_url = (own_bench_url or "").strip()
+    sql = text(
+        """
+        SELECT
+          m.similarity_score,
+          m.rank,
+          s.id, s.role, s.stack::text AS stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.description, s.original_text, s.is_internal,
+          (
+            SELECT COALESCE(src.external_url, src.message_url)
+            FROM sources src
+            WHERE src.entity_type='specialist' AND src.entity_id=s.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS url,
+          (
+            SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
+            FROM sources src
+            WHERE src.entity_type='specialist' AND src.entity_id=s.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_display,
+          (
+            SELECT src.source_meta::text
+            FROM sources src
+            WHERE src.entity_type='specialist' AND src.entity_id=s.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_meta,
+          EXISTS(
+            SELECT 1 FROM own_specialists_registry reg
+            WHERE reg.specialist_id = s.id
+              AND reg.is_active = TRUE
+              AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
+          ) AS is_own_bench_source
+        FROM matches m
+        JOIN specialists s ON s.id = m.specialist_id
+        WHERE m.vacancy_id = CAST(:vacancy_id AS uuid)
+          AND s.status='active'
+          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+        ORDER BY m.rank ASC, m.similarity_score DESC, m.created_at DESC
+        LIMIT :limit
+        """
+    )
+    with engine.begin() as connection:
+        rows = connection.execute(sql, {"vacancy_id": vacancy_id, "own_url": own_url, "limit": max(1, min(int(limit), 100))}).mappings().all()
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        stored_score = max(0.0, min(1.0, float(row.get("similarity_score") or 0.0)))
+        hit = _hydrate_match_entity(dict(row), entity_type="specialist")
+        ranked = rank_specialist_hit(vacancy, hit)
+        if ranked:
+            components = dict(ranked.get("score_components") or {})
+            components["stored_match_score"] = stored_score
+            ranked["score_components"] = components
+            ranked["sim"] = stored_score or float(ranked.get("sim") or 0.0)
+            ranked["stored_match_rank"] = row.get("rank")
+            out.append(ranked)
+            continue
+        fallback = dict(hit)
+        fallback["sim"] = stored_score
+        fallback["stored_match_rank"] = row.get("rank")
+        fallback["score_components"] = {
+            "final_score": stored_score,
+            "stored_match_score": stored_score,
+            "stack_overlap": [],
+        }
+        out.append(fallback)
+    return out
+
+
 def _revalidate_recent_match(item: dict[str, Any]) -> Optional[dict[str, Any]]:
     vacancy_status = str(item.get("vacancy_status") or "active").strip().lower()
     specialist_status = str(item.get("specialist_status") or "active").strip().lower()

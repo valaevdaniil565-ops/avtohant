@@ -1,5 +1,11 @@
 from app.services.match_catalog import detect_primary_catalog_profile
-from app.use_cases.matching import _stack_match_details, build_manual_query_entity, rank_specialist_hit
+from app.use_cases.matching import (
+    _manual_lookup_is_confident,
+    _manual_lookup_similarity,
+    _stack_match_details,
+    build_manual_query_entity,
+    rank_specialist_hit,
+)
 
 
 def test_detect_primary_catalog_profile_for_performance_testing():
@@ -56,6 +62,24 @@ def test_same_catalog_without_real_stack_overlap_does_not_pass():
         candidate_kind="BENCH",
     )
     assert details["passes"] is False
+
+
+def test_manual_lookup_recognizes_vacancy_fragment_from_stored_text():
+    pasted = """
+    Требования:
+    Опыт в UX/UI от 6 лет, обязательно как продуктовый дизайнер
+    Отличное знание Pixso/Figma: Components, Variants, Styles, Auto Layout
+    Опыт в agile и финтехе
+    """
+    stored = """
+    Вакансия: продуктовый дизайнер.
+    Требования: опыт в UX/UI от 6 лет, Pixso/Figma, Components, Variants, Styles, Auto Layout.
+    Важно: опыт в agile и финтехе, работа с продуктовыми командами.
+    """
+
+    score, overlap = _manual_lookup_similarity(pasted, stored)
+
+    assert _manual_lookup_is_confident(score, overlap, pasted)
 
 
 def test_incompatible_work_format_rejects_match():

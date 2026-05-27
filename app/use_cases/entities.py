@@ -961,6 +961,11 @@ def _score_explanation(hit: dict[str, Any]) -> str:
     final_score = hit.get("sim")
     if final_score is None:
         final_score = components.get("final_score")
+    if components.get("stored_match_score") is not None and not any(
+        components.get(key) is not None
+        for key in ("primary_score", "stack_score", "secondary_score", "grade_score", "rate_score", "location_score", "semantic_score")
+    ):
+        return f"Итог {_component_percent(final_score)}%: сохранённое совпадение для этой вакансии из таблицы matches."
     parts = [
         f"роль {_component_percent(components.get('primary_score'))}%",
         f"стек {_component_percent(components.get('stack_score'))}%",
@@ -972,6 +977,8 @@ def _score_explanation(hit: dict[str, Any]) -> str:
     ]
     overlap = _clean_list(components.get("stack_overlap") or [])
     explanation = f"Итог {_component_percent(final_score)}%: " + ", ".join(parts)
+    if components.get("stored_match_score") is not None:
+        explanation += f". Найдено сохранённое совпадение: {_component_percent(components.get('stored_match_score'))}%"
     if overlap:
         explanation += ". Совпало: " + ", ".join(overlap[:8])
     return explanation
@@ -1103,6 +1110,34 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
 
     if mode == "vacancy":
         title = "Топ-10 специалистов под вакансию"
+        matched_vacancy = matching_use_cases.find_active_vacancy_for_manual_text(engine, text_value)
+        if matched_vacancy:
+            query_entity = matched_vacancy
+            matched_profile = _matched_profile_label(query_entity, profile)
+            stored_hits = matching_use_cases.list_stored_specialist_matches_for_vacancy(
+                engine,
+                query_entity,
+                limit=max(limit * 2, 20),
+                own_bench_url=_resolve_own_bench_url(engine),
+            )
+            if rate is not None:
+                stored_hits = [hit for hit in stored_hits if float((hit.get("score_components") or {}).get("rate_score") or 0.0) > 0.0]
+            if stored_hits:
+                own_hits = [hit for hit in stored_hits if bool(hit.get("is_own_bench_source"))][:limit]
+                partner_hits = [hit for hit in stored_hits if not bool(hit.get("is_own_bench_source"))][:limit]
+                own_items = [_manual_item_from_specialist(hit, source_bucket="own", source_bucket_label="Наш бенч") for hit in own_hits]
+                partner_items = [_manual_item_from_specialist(hit, source_bucket="partner", source_bucket_label="Партнёрский бенч") for hit in partner_hits]
+                return {
+                    "mode": mode,
+                    "title": title,
+                    "description": "Текст распознан как сохранённая вакансия, поэтому ручной прогон показывает сохранённые совпадения из таблицы matches. Процент совпадает с экраном совпадений.",
+                    "matched_profile": matched_profile,
+                    "items": [*own_items, *partner_items],
+                    "sections": [
+                        {"id": "own", "title": "Наш бенч", "empty_text": "Нет специалиста", "items": own_items},
+                        {"id": "partner", "title": "Партнёрский бенч", "empty_text": "Нет специалиста", "items": partner_items},
+                    ],
+                }
         all_hits = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=_resolve_own_bench_url(engine))
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(query_entity, all_hits)
         filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
