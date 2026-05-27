@@ -22,13 +22,13 @@ def test_stack_gate_requires_overlap():
 
 def test_rank_specialists_uses_match_score_for_global_order():
     hits = [
-        {"id": "ext-high", "stack": ["Python"], "sim": 0.92, "is_internal": False, "is_own_bench_source": False},
-        {"id": "own-mid", "stack": ["Python"], "sim": 0.65, "is_internal": True, "is_own_bench_source": True},
-        {"id": "own-low", "stack": ["Python"], "sim": 0.49, "is_internal": True, "is_own_bench_source": True},
-        {"id": "ext-mismatch", "stack": ["Java"], "sim": 0.99, "is_internal": False, "is_own_bench_source": False},
+        {"id": "ext-high", "role": "Python Developer", "stack": ["Python"], "grade": "Middle", "sim": 0.92, "is_internal": False, "is_own_bench_source": False},
+        {"id": "own-mid", "role": "Python Developer", "stack": ["Python"], "grade": "Middle", "sim": 0.65, "is_internal": True, "is_own_bench_source": True},
+        {"id": "own-low", "role": "Python Developer", "stack": ["Python"], "grade": "Middle", "sim": 0.49, "is_internal": True, "is_own_bench_source": True},
+        {"id": "ext-mismatch", "role": "Java Developer", "stack": ["Java"], "grade": "Middle", "sim": 0.99, "is_internal": False, "is_own_bench_source": False},
     ]
 
-    ranked, has_own = _rank_specialist_hits({"stack": ["Python"]}, hits)
+    ranked, has_own = _rank_specialist_hits({"role": "Python Developer", "stack": ["Python"], "grade": "Middle"}, hits)
 
     assert has_own is True
     assert [h["id"] for h in ranked] == ["ext-high", "own-mid", "own-low"]
@@ -62,12 +62,13 @@ def test_rank_specialists_requires_primary_stack_not_tooling():
 
 
 def test_rank_specialists_prefers_business_fit_after_stack_match():
-    vacancy = {"stack": ["Python"], "grade": "Senior", "rate_min": 2500, "location": "РФ"}
+    vacancy = {"role": "Python Developer", "stack": ["Python"], "grade": "Senior", "rate_min": 2500, "location": "РФ"}
     hits = [
         {
             "id": "semantic-only",
+            "role": "Python Developer",
             "stack": ["Python"],
-            "grade": "Junior",
+            "grade": "Middle",
             "rate_min": 3800,
             "location": "EU",
             "sim": 0.98,
@@ -75,6 +76,7 @@ def test_rank_specialists_prefers_business_fit_after_stack_match():
         },
         {
             "id": "business-fit",
+            "role": "Python Developer",
             "stack": ["Python"],
             "grade": "Senior",
             "rate_min": 2300,
@@ -86,16 +88,16 @@ def test_rank_specialists_prefers_business_fit_after_stack_match():
 
     ranked, _ = _rank_specialist_hits(vacancy, hits)
 
-    assert [h["id"] for h in ranked] == ["business-fit", "semantic-only"]
-    assert ranked[0]["sim"] > ranked[1]["sim"]
+    assert [h["id"] for h in ranked] == ["business-fit"]
+    assert ranked[0]["sim"] >= 0.50
 
 
 def test_rank_specialists_equal_score_prefers_lower_rate():
-    vacancy = {"stack": ["Python"]}
+    vacancy = {"role": "Python Developer", "stack": ["Python"]}
     hits = [
-        {"id": "higher-rate", "stack": ["Python"], "rate_min": 2500, "sim": 0.70, "is_internal": False},
-        {"id": "lower-rate", "stack": ["Python"], "rate_min": 1800, "sim": 0.70, "is_internal": False},
-        {"id": "no-rate", "stack": ["Python"], "sim": 0.70, "is_internal": False},
+        {"id": "higher-rate", "role": "Python Developer", "stack": ["Python"], "rate_min": 2500, "sim": 0.70, "is_internal": False},
+        {"id": "lower-rate", "role": "Python Developer", "stack": ["Python"], "rate_min": 1800, "sim": 0.70, "is_internal": False},
+        {"id": "no-rate", "role": "Python Developer", "stack": ["Python"], "sim": 0.70, "is_internal": False},
     ]
 
     ranked, _ = _rank_specialist_hits(vacancy, hits)

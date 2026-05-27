@@ -414,6 +414,7 @@ class AdminOverviewResponse(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
     jobs: dict[str, int] = Field(default_factory=dict)
     own_bench: dict[str, Any] = Field(default_factory=dict)
+    activity: dict[str, Any] = Field(default_factory=dict)
     recent_imports: list[dict[str, Any]] = Field(default_factory=list)
     recent_sources: list[dict[str, Any]] = Field(default_factory=list)
 

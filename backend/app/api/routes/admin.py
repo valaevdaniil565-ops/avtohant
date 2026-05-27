@@ -33,6 +33,7 @@ from app.services.audit_log import write_audit_event
 from app.utils.telegram_proxy import get_telegram_requests_proxies
 from app.use_cases import imports as import_use_cases
 from app.use_cases import matching as matching_use_cases
+from app.use_cases.dashboard import load_dashboard_activity
 from app.use_cases.dev_seed import seed_demo_data
 from app.use_cases.jobs import enqueue_own_bench_sync, enqueue_partner_companies_sync, get_job_counts
 from app.use_cases.entities import _repair_text_value, list_specialists, list_vacancies
@@ -291,9 +292,28 @@ def _load_counts(engine) -> dict[str, int]:
     query = text(
         """
         SELECT
-          (SELECT COUNT(*) FROM vacancies) AS vacancies,
-          (SELECT COUNT(*) FROM specialists) AS specialists,
-          (SELECT COUNT(*) FROM matches) AS matches,
+          (
+            SELECT COUNT(*)
+            FROM vacancies
+            WHERE status = 'active'
+              AND (expires_at IS NULL OR expires_at > NOW())
+          ) AS vacancies,
+          (
+            SELECT COUNT(*)
+            FROM specialists
+            WHERE status = 'active'
+              AND (expires_at IS NULL OR expires_at > NOW())
+          ) AS specialists,
+          (
+            SELECT COUNT(*)
+            FROM matches m
+            JOIN vacancies v ON v.id = m.vacancy_id
+            JOIN specialists s ON s.id = m.specialist_id
+            WHERE v.status = 'active'
+              AND s.status = 'active'
+              AND (v.expires_at IS NULL OR v.expires_at > NOW())
+              AND (s.expires_at IS NULL OR s.expires_at > NOW())
+          ) AS matches,
           (SELECT COUNT(*) FROM sources) AS sources
         """
     )
@@ -583,6 +603,7 @@ def get_admin_overview() -> AdminOverviewResponse:
         counts=_load_counts(engine),
         jobs=get_job_counts(engine),
         own_bench=get_sync_status(engine),
+        activity=load_dashboard_activity(engine),
         recent_imports=list_recent_imports(engine, limit=10),
         recent_sources=list_recent_sources(engine, limit=10),
     )
