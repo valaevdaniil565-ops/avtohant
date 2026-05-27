@@ -452,6 +452,58 @@ def _clean_list(value: Any) -> list[str]:
     return cleaned
 
 
+_ROLE_LIKE_PERSON_NAME_RE = re.compile(
+    r"(?i)\b("
+    r"developer|engineer|designer|manager|architect|analyst|consultant|specialist|candidate|"
+    r"разработчик|дизайнер|менеджер|архитектор|аналитик|консультант|специалист|кандидат|"
+    r"frontend|backend|fullstack|qa|devops|python|java|react|flutter|android|ios|mobile|middle|senior|junior|lead|sap|abap|1c|1с"
+    r")\b"
+)
+_INVALID_PERSON_NAME_VALUES = {"-", "—", "null", "none", "unknown", "n/a"}
+
+
+def _person_name_tokens(value: Any) -> list[str]:
+    return [token.casefold() for token in re.findall(r"[A-Za-zА-Яа-яЁё]+", str(value or "").strip()) if len(token) >= 2]
+
+
+def _is_grounded_person_name(value: Any, *sources: Any) -> bool:
+    candidate = str(value or "").strip()
+    if not candidate or candidate.casefold() in _INVALID_PERSON_NAME_VALUES:
+        return False
+    if any(ch.isdigit() for ch in candidate):
+        return False
+    if _ROLE_LIKE_PERSON_NAME_RE.search(candidate):
+        return False
+    tokens = _person_name_tokens(candidate)
+    if not tokens:
+        return False
+    haystack = " ".join(str(source or "").strip() for source in sources if str(source or "").strip()).casefold()
+    if not haystack:
+        return False
+    return all(token in haystack for token in tokens)
+
+
+def _strip_ungrounded_person_from_source_display(source_display: Any, *, original_text: Any, description: Any) -> str:
+    display = str(source_display or "").strip()
+    if not display:
+        return ""
+    display_as_lines = display.replace("; ", "\n").replace(";", "\n")
+    display_name = _extract_text_label(display_as_lines, _MATCH_REF_NAME_RE)
+    if not display_name:
+        display_name = _extract_text_label(display_as_lines, re.compile(r"(?im)^(?:Специалист|Кандидат)\s*:\s*(.+?)\s*$"))
+    if not display_name or _is_grounded_person_name(display_name, original_text, description):
+        return display
+    kept_parts: list[str] = []
+    for part in display.split(";"):
+        label = part.split(":", 1)[0].strip().casefold() if ":" in part else ""
+        if label in {"специалист", "кандидат", "имя", "name", "candidate", "specialist"}:
+            continue
+        kept = part.strip()
+        if kept:
+            kept_parts.append(kept)
+    return "; ".join(kept_parts)
+
+
 def _first_nonempty(*values: Any) -> str:
     for value in values:
         text = _clean_text(value)
@@ -539,7 +591,9 @@ def _hydrate_match_entity(item: dict[str, Any], *, entity_type: str) -> dict[str
         structured = {}
 
     prefix = f"{entity_type}_"
-    original_text = _first_nonempty(item.get(f"{prefix}original_text"), item.get("original_text"))
+    original_text = str(item.get(f"{prefix}original_text") or item.get("original_text") or "").strip()
+    if not original_text:
+        original_text = _first_nonempty(item.get(f"{prefix}original_text"), item.get("original_text"))
     extracted_role = _extract_text_label(original_text, _MATCH_REF_ROLE_RE)
     extracted_location = _extract_text_label(original_text, _MATCH_REF_LOCATION_RE)
     extracted_stack = _extract_text_label(original_text, _MATCH_REF_STACK_RE)
@@ -577,7 +631,15 @@ def _hydrate_match_entity(item: dict[str, Any], *, entity_type: str) -> dict[str
         stack = _clean_list([part.strip() for part in re.split(r"[\n,;/|]+", extracted_stack) if str(part or "").strip()])
     if not role and stack:
         role = _sanitize_role_hint(stack[0])
-    source_display = _first_nonempty(item.get(f"{prefix}source_display"), item.get("source_display"), source_meta.get("source_display"))
+    source_display = str(item.get(f"{prefix}source_display") or item.get("source_display") or source_meta.get("source_display") or "").strip()
+    if not source_display:
+        source_display = _first_nonempty(item.get(f"{prefix}source_display"), item.get("source_display"), source_meta.get("source_display"))
+    if entity_type == "specialist":
+        source_display = _strip_ungrounded_person_from_source_display(
+            source_display,
+            original_text=original_text,
+            description=description,
+        )
     hydrated = dict(item)
     hydrated["source_meta"] = source_meta
     hydrated["role"] = role
@@ -622,10 +684,11 @@ def _extract_match_reference_identity(item: dict[str, Any]) -> dict[str, str]:
         _extract_text_label(raw_text, _MATCH_REF_RESUME_RE)
         or str(structured.get("resume_url") or row_map.get("resume_url") or "").strip()
     )
-    name = (
+    name_candidate = (
         _extract_text_label(raw_text, _MATCH_REF_NAME_RE)
         or str(structured.get("name") or row_map.get("name") or "").strip()
     )
+    name = name_candidate if _is_grounded_person_name(name_candidate, raw_text, item.get("specialist_description")) else ""
     role = (
         _extract_text_label(raw_text, _MATCH_REF_ROLE_RE)
         or str(structured.get("role") or row_map.get("role") or item.get("specialist_role") or "").strip()
@@ -964,8 +1027,11 @@ def _stack_match_details(required_entity: Any, candidate_entity: Any, *, require
     has_explicit_stack = bool(required_meaningful and candidate_meaningful)
     if required_catalog and candidate_catalog:
         overlap = sorted({required_catalog} & {candidate_catalog} - {None})
+        catalog_passes = bool(required_catalog and candidate_catalog and overlap)
+        if has_explicit_stack and not meaningful_overlap:
+            catalog_passes = False
         return {
-            "passes": bool(required_catalog and candidate_catalog and overlap),
+            "passes": catalog_passes,
             "required_profile": required_profile,
             "candidate_profile": candidate_profile,
             "overlap": meaningful_overlap or overlap,
@@ -1270,8 +1336,6 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
     own_url = (own_bench_url or "").strip()
 
     def _search_active_own_bench_specialists(local_limit: int) -> list[dict[str, Any]]:
-        if not own_url:
-            return []
         sql = text(
             """
             SELECT
@@ -1305,7 +1369,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
                 SELECT 1 FROM own_specialists_registry reg
                 WHERE reg.specialist_id = s.id
                   AND reg.is_active = TRUE
-                  AND COALESCE(reg.source_url, '') = :own_url
+                  AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
               )
             ORDER BY s.updated_at DESC
             LIMIT :limit
@@ -1341,15 +1405,12 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
                 ORDER BY created_at DESC
                 LIMIT 1
               ) AS source_meta,
-              CASE
-                WHEN :own_url = '' THEN FALSE
-                ELSE EXISTS(
-                  SELECT 1 FROM own_specialists_registry reg
-                  WHERE reg.specialist_id = s.id
-                    AND reg.is_active = TRUE
-                    AND COALESCE(reg.source_url, '') = :own_url
-                )
-              END AS is_own_bench_source
+              EXISTS(
+                SELECT 1 FROM own_specialists_registry reg
+                WHERE reg.specialist_id = s.id
+                  AND reg.is_active = TRUE
+                  AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
+              ) AS is_own_bench_source
             FROM specialists s
             WHERE s.status='active'
               AND (s.expires_at IS NULL OR s.expires_at > NOW())
@@ -1391,15 +1452,12 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
             ORDER BY created_at DESC
             LIMIT 1
           ) AS source_meta,
-          CASE
-            WHEN :own_url = '' THEN FALSE
-            ELSE EXISTS(
-              SELECT 1 FROM own_specialists_registry reg
-              WHERE reg.specialist_id = s.id
-                AND reg.is_active = TRUE
-                AND COALESCE(reg.source_url, '') = :own_url
-            )
-          END AS is_own_bench_source
+          EXISTS(
+            SELECT 1 FROM own_specialists_registry reg
+            WHERE reg.specialist_id = s.id
+              AND reg.is_active = TRUE
+              AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
+          ) AS is_own_bench_source
         FROM specialists s
         WHERE s.status='active'
           AND (s.expires_at IS NULL OR s.expires_at > NOW())
@@ -1927,15 +1985,12 @@ def list_active_specialists_for_matching(engine, *, own_bench_url: Optional[str]
             ORDER BY src.created_at DESC
             LIMIT 1
           ) AS source_meta,
-          CASE
-            WHEN :own_url = '' THEN FALSE
-            ELSE EXISTS(
-              SELECT 1 FROM own_specialists_registry reg
-              WHERE reg.specialist_id = s.id
-                AND reg.is_active = TRUE
-                AND COALESCE(reg.source_url, '') = :own_url
-            )
-          END AS is_own_bench_source
+          EXISTS(
+            SELECT 1 FROM own_specialists_registry reg
+            WHERE reg.specialist_id = s.id
+              AND reg.is_active = TRUE
+              AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
+          ) AS is_own_bench_source
         FROM specialists s
         WHERE s.status='active'
           AND (s.expires_at IS NULL OR s.expires_at > NOW())

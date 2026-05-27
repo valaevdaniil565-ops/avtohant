@@ -877,7 +877,7 @@ def _format_rate(hit: dict[str, Any]) -> str:
 
 
 def _extract_manual_label(text_value: Any, labels: list[str]) -> str:
-    source = _repair_text_value(text_value)
+    source = _repair_text_value(text_value) or str(text_value or "").strip()
     if not source:
         return ""
     for label in labels:
@@ -888,13 +888,117 @@ def _extract_manual_label(text_value: Any, labels: list[str]) -> str:
     return ""
 
 
+_ROLE_LIKE_DISPLAY_NAME_RE = re.compile(
+    r"(?i)\b("
+    r"developer|engineer|designer|manager|architect|analyst|consultant|specialist|candidate|"
+    r"разработчик|дизайнер|менеджер|архитектор|аналитик|консультант|специалист|кандидат|"
+    r"frontend|backend|fullstack|qa|devops|python|java|react|flutter|android|ios|mobile|middle|senior|junior|lead|sap|abap|1c|1с"
+    r")\b"
+)
+_INVALID_DISPLAY_NAME_VALUES = {"-", "—", "null", "none", "unknown", "n/a"}
+
+
+def _manual_name_tokens(value: Any) -> list[str]:
+    return [token.casefold() for token in re.findall(r"[A-Za-zА-Яа-яЁё]+", str(value or "").strip()) if len(token) >= 2]
+
+
+def _is_grounded_manual_name(value: Any, *sources: Any) -> bool:
+    candidate = str(value or "").strip()
+    if not candidate or candidate.casefold() in _INVALID_DISPLAY_NAME_VALUES:
+        return False
+    if any(ch.isdigit() for ch in candidate):
+        return False
+    if _ROLE_LIKE_DISPLAY_NAME_RE.search(candidate):
+        return False
+    tokens = _manual_name_tokens(candidate)
+    if not tokens:
+        return False
+    haystack = " ".join(str(source or "").strip() for source in sources if str(source or "").strip()).casefold()
+    if not haystack:
+        return False
+    return all(token in haystack for token in tokens)
+
+
+def _source_meta_candidate_name(source_meta: Any) -> str:
+    if not isinstance(source_meta, dict):
+        return ""
+    candidates: list[Any] = []
+    for key in ("structured_fields", "row_map"):
+        view = source_meta.get(key) or {}
+        if isinstance(view, dict):
+            candidates.extend([view.get("name"), view.get("full_name"), view.get("candidate"), view.get("specialist")])
+    candidates.extend([source_meta.get("source_person_name"), source_meta.get("name")])
+    for value in candidates:
+        candidate = str(value or "").strip()
+        if candidate:
+            return candidate
+    return ""
+
+
+def _api_score_components(components: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in (components or {}).items():
+        if isinstance(value, (int, float)):
+            out[key] = round(float(value), 4)
+        elif isinstance(value, list):
+            out[key] = _clean_list(value)
+        elif value is None:
+            out[key] = None
+        else:
+            out[key] = _clean_text(value)
+    return out
+
+
+def _component_percent(value: Any) -> int:
+    try:
+        return max(0, min(100, round(float(value or 0.0) * 100)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _score_explanation(hit: dict[str, Any]) -> str:
+    components = hit.get("score_components") or {}
+    final_score = hit.get("sim")
+    if final_score is None:
+        final_score = components.get("final_score")
+    parts = [
+        f"роль {_component_percent(components.get('primary_score'))}%",
+        f"стек {_component_percent(components.get('stack_score'))}%",
+        f"доп. навыки {_component_percent(components.get('secondary_score'))}%",
+        f"грейд {_component_percent(components.get('grade_score'))}%",
+        f"ставка {_component_percent(components.get('rate_score'))}%",
+        f"локация {_component_percent(components.get('location_score'))}%",
+        f"семантика {_component_percent(components.get('semantic_score'))}%",
+    ]
+    overlap = _clean_list(components.get("stack_overlap") or [])
+    explanation = f"Итог {_component_percent(final_score)}%: " + ", ".join(parts)
+    if overlap:
+        explanation += ". Совпало: " + ", ".join(overlap[:8])
+    return explanation
+
+
+def _matched_profile_label(query_entity: dict[str, Any], profile: dict[str, Any] | None) -> str | None:
+    if profile:
+        label = str(profile.get("role") or profile.get("id") or "").strip()
+        if label:
+            return label
+    role = str(query_entity.get("role") or "").strip()
+    if role and len(role) <= 120:
+        return role
+    stack = _clean_list(query_entity.get("stack") or [])
+    return stack[0][:120] if stack else None
+
+
 def _extract_manual_specialist_card_details(hit: dict[str, Any]) -> dict[str, str]:
-    source_display = _repair_text_value(hit.get("source_display"))
-    original_text = _repair_text_value(hit.get("original_text"))
-    name = (
+    source_display = _repair_text_value(hit.get("source_display")) or str(hit.get("source_display") or "").strip()
+    original_text = _repair_text_value(hit.get("original_text")) or str(hit.get("original_text") or "").strip()
+    source_meta = hit.get("source_meta") or {}
+    raw_name = (
         _extract_manual_label(original_text, ["Имя", "Name", "Column 1"])
+        or _source_meta_candidate_name(source_meta)
         or _extract_manual_label(source_display.replace("; ", "\n"), ["Специалист", "Кандидат", "Имя"])
     )
+    name = raw_name if _is_grounded_manual_name(raw_name, original_text, hit.get("description")) else ""
     location = (
         _extract_manual_label(original_text, ["Локация", "Location", "Город", "City"])
         or _clean_text(hit.get("location"))
@@ -962,6 +1066,8 @@ def _manual_item_from_specialist(hit: dict[str, Any], *, source_bucket: str, sou
         "tags": _clean_list(hit.get("stack") or []),
         "overlap": _clean_list(components.get("stack_overlap") or []),
         "score": max(0, min(100, round(float(hit.get("sim") or 0.0) * 100))),
+        "score_explanation": _score_explanation(hit),
+        "score_components": _api_score_components(components),
         "kind_label": "Бенч",
         "source_bucket": source_bucket,
         "source_bucket_label": _clean_text(source_bucket_label),
@@ -983,6 +1089,8 @@ def _manual_item_from_vacancy(hit: dict[str, Any]) -> dict[str, Any]:
         "tags": _clean_list(hit.get("stack") or []),
         "overlap": _clean_list(components.get("stack_overlap") or []),
         "score": max(0, min(100, round(float(hit.get("sim") or 0.0) * 100))),
+        "score_explanation": _score_explanation(hit),
+        "score_components": _api_score_components(components),
         "kind_label": "Вакансия",
         "source_bucket": None,
         "source_bucket_label": None,
@@ -991,23 +1099,10 @@ def _manual_item_from_vacancy(hit: dict[str, Any]) -> dict[str, Any]:
 
 def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 10, rate: int | None = None) -> dict[str, Any]:
     query_entity, profile = matching_use_cases.build_manual_query_entity(text_value, mode=mode, rate_value=rate)
-    matched_profile = str(profile.get("role") or "").strip() if profile else None
+    matched_profile = _matched_profile_label(query_entity, profile)
 
     if mode == "vacancy":
         title = "Топ-10 специалистов под вакансию"
-        if not profile:
-            return {
-                "mode": mode,
-                "title": title,
-                "description": "Совпадений нет. Профиль вакансии не удалось определить по сохранённой карте соответствий.",
-                "matched_profile": None,
-                "items": [],
-                "sections": [
-                    {"id": "own", "title": "Наш бенч", "empty_text": "Нет специалиста", "items": []},
-                    {"id": "partner", "title": "Партнёрский бенч", "empty_text": "Нет специалиста", "items": []},
-                ],
-            }
-
         all_hits = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=_resolve_own_bench_url(engine))
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(query_entity, all_hits)
         filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
@@ -1020,7 +1115,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
         return {
             "mode": mode,
             "title": title,
-            "description": "Сначала показан наш бенч, затем партнёрский. Если точного совпадения нет, раздел остаётся пустым.",
+            "description": "Ручной прогон использует те же активные записи и бизнес-ранжирование, что и экран совпадений. Процент считается из роли, стека, грейда, ставки, локации и семантики.",
             "matched_profile": matched_profile,
             "items": [*own_items, *partner_items],
             "sections": [
@@ -1030,16 +1125,6 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
         }
 
     title = "Топ-10 вакансий для специалиста"
-    if not profile:
-        return {
-            "mode": mode,
-            "title": title,
-            "description": "Совпадений нет. Профиль специалиста не удалось определить по сохранённой карте соответствий.",
-            "matched_profile": None,
-            "items": [],
-            "sections": [{"id": "vacancies", "title": "Вакансии", "empty_text": "Совпадений нет", "items": []}],
-        }
-
     all_hits = matching_use_cases.list_active_vacancies_for_matching(engine)
     ranked_hits = matching_use_cases.rank_vacancy_hits(query_entity, all_hits)
     filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
@@ -1050,7 +1135,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
     return {
         "mode": mode,
         "title": title,
-        "description": "Показаны только точные совпадения по сохранённой карте соответствий.",
+        "description": "Ручной прогон использует те же активные вакансии и бизнес-ранжирование, что и экран совпадений. Процент считается из роли, стека, грейда, ставки, локации и семантики.",
         "matched_profile": matched_profile,
         "items": items,
         "sections": [{"id": "vacancies", "title": "Вакансии", "empty_text": "Совпадений нет", "items": items}],

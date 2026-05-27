@@ -40,11 +40,25 @@ def test_build_registry_source_meta_uses_specialist_name_instead_of_index():
     assert meta["source_display"] == (
         "Менеджер: -; "
         "Ссылка на файл: https://disk.360.yandex.ru/i/Az1YZ4V0D1jx2g; "
+        "Строка: 17; "
         "Специалист: Иван Иванов"
     )
 
 
-def test_resolve_registry_specialist_name_uses_payload_name_when_text_has_no_name():
+def test_resolve_registry_specialist_name_uses_payload_name_only_when_grounded_in_text():
+    raw_text = (
+        "React Марк Б. Middle+ 5.1 лет опыта\n"
+        "Стек: React, TypeScript\n"
+        "Ставка: 1500"
+    )
+
+    assert _resolve_registry_specialist_name(
+        raw_text,
+        {"name": "Марк Б.", "role": "React Developer"},
+    ) == "Марк Б."
+
+
+def test_resolve_registry_specialist_name_ignores_ungrounded_payload_name():
     raw_text = (
         "Роль: Python Developer\n"
         "Стек: Python, FastAPI\n"
@@ -54,7 +68,7 @@ def test_resolve_registry_specialist_name_uses_payload_name_when_text_has_no_nam
     assert _resolve_registry_specialist_name(
         raw_text,
         {"name": "Иван Иванов", "role": "Python Developer"},
-    ) == "Иван Иванов"
+    ) == "-"
 
 
 def test_resolve_registry_specialist_name_ignores_payload_role_like_name():

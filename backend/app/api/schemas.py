@@ -149,6 +149,8 @@ class ManualRunItem(BaseModel):
     tags: list[str] = Field(default_factory=list)
     overlap: list[str] = Field(default_factory=list)
     score: int = 0
+    score_explanation: Optional[str] = None
+    score_components: dict[str, Any] = Field(default_factory=dict)
     kind_label: str
     source_bucket: Optional[str] = None
     source_bucket_label: Optional[str] = None

@@ -205,12 +205,26 @@ _ROLE_LIKE_NAME_RE = re.compile(
     r"(?i)\b("
     r"developer|engineer|designer|manager|architect|analyst|consultant|specialist|candidate|"
     r"разработчик|дизайнер|менеджер|архитектор|аналитик|специалист|кандидат|"
-    r"frontend|backend|fullstack|qa|devops|python|java|react|flutter|android|ios|mobile|middle|senior|junior|lead"
+    r"frontend|backend|fullstack|qa|devops|python|java|react|flutter|android|ios|mobile|middle|senior|junior|lead|sap|abap|1c|1с"
     r")\b"
 )
 
 
-def _extract_registry_specialist_name_from_payload(payload: dict[str, Any], *, role: str | None = None) -> str:
+def _specialist_name_tokens(value: Any) -> list[str]:
+    return [token.casefold() for token in re.findall(r"[A-Za-zА-Яа-яЁё]+", str(value or "")) if len(token) >= 2]
+
+
+def _is_registry_name_grounded(candidate: str, raw_text: str) -> bool:
+    tokens = _specialist_name_tokens(candidate)
+    if not tokens:
+        return False
+    haystack = str(raw_text or "").casefold()
+    if not haystack:
+        return False
+    return all(token in haystack for token in tokens)
+
+
+def _extract_registry_specialist_name_from_payload(payload: dict[str, Any], *, role: str | None = None, raw_text: str | None = None) -> str:
     candidate = str((payload or {}).get("name") or "").strip()
     if not candidate:
         return "-"
@@ -222,6 +236,8 @@ def _extract_registry_specialist_name_from_payload(payload: dict[str, Any], *, r
         return "-"
     if _ROLE_LIKE_NAME_RE.search(candidate):
         return "-"
+    if raw_text is not None and not _is_registry_name_grounded(candidate, raw_text):
+        return "-"
     return candidate
 
 
@@ -229,7 +245,7 @@ def _resolve_registry_specialist_name(raw_text: str, payload: dict[str, Any]) ->
     from_text = _extract_registry_specialist_name(raw_text)
     if from_text != "-":
         return from_text
-    from_payload = _extract_registry_specialist_name_from_payload(payload, role=payload.get("role"))
+    from_payload = _extract_registry_specialist_name_from_payload(payload, role=payload.get("role"), raw_text=raw_text)
     if from_payload != "-":
         return from_payload
     return "-"
@@ -274,11 +290,15 @@ def _build_registry_source_meta(source_meta: dict[str, Any], *, source_url: str,
     out["source_kind"] = "file"
     out["source_index"] = _normalize_source_index(locator)
     out["source_person_name"] = (specialist_name or "-").strip() or "-"
-    out["source_display"] = (
-        f"Менеджер: -; "
-        f"Ссылка на файл: {source_url}; "
-        f"Специалист: {out['source_person_name']}"
-    )
+    display_parts = [
+        "Менеджер: -",
+        f"Ссылка на файл: {source_url}",
+    ]
+    if out["source_index"] != "-":
+        display_parts.append(f"Строка: {out['source_index']}")
+    if out["source_person_name"] != "-":
+        display_parts.append(f"Специалист: {out['source_person_name']}")
+    out["source_display"] = "; ".join(display_parts)
     return out
 
 
