@@ -1885,13 +1885,30 @@ def list_stored_specialist_matches_for_vacancy(
     *,
     limit: int = 50,
     own_bench_url: Optional[str] = None,
+    source_scope: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     vacancy_id = str((vacancy or {}).get("id") or "").strip()
     if not vacancy_id:
         return []
     own_url = (own_bench_url or "").strip()
+    own_bench_condition = """
+          (
+            COALESCE(s.is_internal, FALSE) = TRUE
+            OR EXISTS(
+              SELECT 1 FROM own_specialists_registry reg
+              WHERE reg.specialist_id = s.id
+                AND reg.is_active = TRUE
+                AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
+            )
+          )
+    """
+    scope_filter = ""
+    if source_scope == "own":
+        scope_filter = f"AND {own_bench_condition}"
+    elif source_scope == "partner":
+        scope_filter = f"AND NOT {own_bench_condition}"
     sql = text(
-        """
+        f"""
         SELECT
           m.similarity_score,
           m.rank,
@@ -1917,17 +1934,13 @@ def list_stored_specialist_matches_for_vacancy(
             ORDER BY src.created_at DESC
             LIMIT 1
           ) AS source_meta,
-          EXISTS(
-            SELECT 1 FROM own_specialists_registry reg
-            WHERE reg.specialist_id = s.id
-              AND reg.is_active = TRUE
-              AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)
-          ) AS is_own_bench_source
+          {own_bench_condition} AS is_own_bench_source
         FROM matches m
         JOIN specialists s ON s.id = m.specialist_id
         WHERE m.vacancy_id = CAST(:vacancy_id AS uuid)
           AND s.status='active'
           AND (s.expires_at IS NULL OR s.expires_at > NOW())
+          {scope_filter}
         ORDER BY m.rank ASC, m.similarity_score DESC, m.created_at DESC
         LIMIT :limit
         """
@@ -2050,10 +2063,32 @@ def _revalidate_recent_match(item: dict[str, Any]) -> Optional[dict[str, Any]]:
     return validated
 
 
-def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFetcherClient | None = None) -> list[dict[str, Any]]:
+def list_recent_matches(
+    engine,
+    limit: int = 20,
+    *,
+    source_fetcher: MCPSourceFetcherClient | None = None,
+    source_scope: Optional[str] = None,
+) -> list[dict[str, Any]]:
     raw_limit = max(limit * 10, limit)
+    own_bench_condition = """
+          (
+            COALESCE(s.is_internal, FALSE) = TRUE
+            OR EXISTS(
+              SELECT 1
+              FROM own_specialists_registry reg
+              WHERE reg.specialist_id = s.id
+                AND reg.is_active = TRUE
+            )
+          )
+    """
+    scope_filter = ""
+    if source_scope == "own":
+        scope_filter = f"AND {own_bench_condition}"
+    elif source_scope == "partner":
+        scope_filter = f"AND NOT {own_bench_condition}"
     query = text(
-        """
+        f"""
         SELECT
           m.vacancy_id,
           m.specialist_id,
@@ -2124,15 +2159,13 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
             LIMIT 1
           ) AS specialist_source_display,
           s.is_internal,
-          EXISTS(
-            SELECT 1
-            FROM own_specialists_registry reg
-            WHERE reg.specialist_id = s.id
-              AND reg.is_active = TRUE
-          ) AS is_own_bench_source
+          {own_bench_condition} AS is_own_bench_source
         FROM matches m
         LEFT JOIN vacancies v ON v.id = m.vacancy_id
         LEFT JOIN specialists s ON s.id = m.specialist_id
+        WHERE COALESCE(v.status, 'active') = 'active'
+          AND COALESCE(s.status, 'active') = 'active'
+          {scope_filter}
         ORDER BY m.similarity_score DESC, m.created_at DESC, m.rank ASC
         LIMIT :raw_limit
         """

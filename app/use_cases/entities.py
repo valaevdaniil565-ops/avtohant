@@ -1003,6 +1003,19 @@ def _is_own_bench_hit(hit: dict[str, Any]) -> bool:
     return bool(hit.get("is_own_bench_source")) or bool(hit.get("is_internal"))
 
 
+def _merge_manual_specialist_hits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for group in groups:
+        for hit in group or []:
+            key = str(hit.get("id") or "").strip()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            merged.append(hit)
+    return merged
+
+
 def _extract_manual_specialist_card_details(hit: dict[str, Any]) -> dict[str, str]:
     source_display = _repair_text_value(hit.get("source_display")) or str(hit.get("source_display") or "").strip()
     original_text = _repair_text_value(hit.get("original_text")) or str(hit.get("original_text") or "").strip()
@@ -1148,8 +1161,25 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
             stored_hits = matching_use_cases.list_stored_specialist_matches_for_vacancy(
                 engine,
                 query_entity,
-                limit=max(limit * 2, 20),
+                limit=max(limit * 10, 100),
                 own_bench_url=_resolve_own_bench_url(engine),
+            )
+            stored_hits = _merge_manual_specialist_hits(
+                matching_use_cases.list_stored_specialist_matches_for_vacancy(
+                    engine,
+                    query_entity,
+                    limit=limit,
+                    own_bench_url=_resolve_own_bench_url(engine),
+                    source_scope="own",
+                ),
+                matching_use_cases.list_stored_specialist_matches_for_vacancy(
+                    engine,
+                    query_entity,
+                    limit=limit,
+                    own_bench_url=_resolve_own_bench_url(engine),
+                    source_scope="partner",
+                ),
+                stored_hits,
             )
             if rate is not None:
                 stored_hits = [hit for hit in stored_hits if float((hit.get("score_components") or {}).get("rate_score") or 0.0) > 0.0]

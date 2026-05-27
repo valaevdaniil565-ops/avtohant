@@ -12,7 +12,7 @@ class _Resp:
 
 def test_private_link_returns_human_error(monkeypatch):
     monkeypatch.setattr(server, "_allowed_domains", lambda: set())
-    monkeypatch.setattr(server.requests, "get", lambda *a, **k: _Resp(403))
+    monkeypatch.setattr(server._SESSION, "get", lambda *a, **k: _Resp(403))
     res = server.fetch_url("https://example.com/private.txt")
     assert not res.ok
     assert "приват" in (res.error or "").lower() or "403" in (res.error or "")
