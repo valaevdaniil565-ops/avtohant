@@ -1151,36 +1151,60 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
             "sections": [{"id": "vacancies", "title": "Вакансии", "empty_text": "Совпадений нет", "items": []}],
         }
 
-    query_entity, profile = matching_use_cases.build_manual_query_entity(text_value, mode=mode, rate_value=rate)
+    own_bench_url = _resolve_own_bench_url(engine)
+    matched_vacancy = None
+    matched_specialist = None
+    effective_mode = mode
+    if mode == "vacancy":
+        matched_vacancy = matching_use_cases.find_active_vacancy_for_manual_text(engine, text_value)
+        if not matched_vacancy:
+            matched_specialist = matching_use_cases.find_active_specialist_for_manual_text(
+                engine,
+                text_value,
+                own_bench_url=own_bench_url,
+            )
+            if matched_specialist:
+                effective_mode = "bench"
+    else:
+        matched_specialist = matching_use_cases.find_active_specialist_for_manual_text(
+            engine,
+            text_value,
+            own_bench_url=own_bench_url,
+        )
+        if not matched_specialist:
+            matched_vacancy = matching_use_cases.find_active_vacancy_for_manual_text(engine, text_value)
+            if matched_vacancy:
+                effective_mode = "vacancy"
+
+    query_entity, profile = matching_use_cases.build_manual_query_entity(text_value, mode=effective_mode, rate_value=rate)
     matched_profile = _matched_profile_label(query_entity, profile)
 
-    if mode == "vacancy":
+    if effective_mode == "vacancy":
         title = "Топ-10 специалистов под вакансию"
-        matched_vacancy = matching_use_cases.find_active_vacancy_for_manual_text(engine, text_value)
         if matched_vacancy:
             query_entity = matched_vacancy
             if rate is not None:
                 query_entity = {**matched_vacancy, "rate_min": int(rate), "rate_max": int(rate)}
-            matched_profile = _matched_profile_label(query_entity, profile)
+            matched_profile = _matched_profile_label(query_entity, None)
             stored_hits = matching_use_cases.list_stored_specialist_matches_for_vacancy(
                 engine,
                 query_entity,
                 limit=max(limit * 10, 100),
-                own_bench_url=_resolve_own_bench_url(engine),
+                own_bench_url=own_bench_url,
             )
             stored_hits = _merge_manual_specialist_hits(
                 matching_use_cases.list_stored_specialist_matches_for_vacancy(
                     engine,
                     query_entity,
                     limit=limit,
-                    own_bench_url=_resolve_own_bench_url(engine),
+                    own_bench_url=own_bench_url,
                     source_scope="own",
                 ),
                 matching_use_cases.list_stored_specialist_matches_for_vacancy(
                     engine,
                     query_entity,
                     limit=limit,
-                    own_bench_url=_resolve_own_bench_url(engine),
+                    own_bench_url=own_bench_url,
                     source_scope="partner",
                 ),
                 stored_hits,
@@ -1193,7 +1217,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
                 own_items = [_manual_item_from_specialist(hit, source_bucket="own", source_bucket_label="Наш бенч") for hit in own_hits]
                 partner_items = [_manual_item_from_specialist(hit, source_bucket="partner", source_bucket_label="Партнёрский бенч") for hit in partner_hits]
                 return {
-                    "mode": mode,
+                    "mode": effective_mode,
                     "title": title,
                     "description": "Текст распознан как сохранённая вакансия, поэтому ручной прогон показывает сохранённые совпадения из таблицы matches. Процент совпадает с экраном совпадений.",
                     "matched_profile": matched_profile,
@@ -1203,7 +1227,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
                         {"id": "partner", "title": "Партнёрский бенч", "empty_text": "Нет специалиста", "items": partner_items},
                     ],
                 }
-        all_hits = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=_resolve_own_bench_url(engine))
+        all_hits = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=own_bench_url)
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(query_entity, all_hits)
         filtered = [hit for hit in ranked_hits if matching_use_cases.passes_match_threshold(hit)]
         if rate is not None:
@@ -1213,7 +1237,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
         own_items = [_manual_item_from_specialist(hit, source_bucket="own", source_bucket_label="Наш бенч") for hit in own_hits]
         partner_items = [_manual_item_from_specialist(hit, source_bucket="partner", source_bucket_label="Партнёрский бенч") for hit in partner_hits]
         return {
-            "mode": mode,
+            "mode": effective_mode,
             "title": title,
             "description": "Ручной прогон использует те же активные записи и бизнес-ранжирование, что и экран совпадений. Процент считается из роли, стека, грейда, ставки, локации и семантики.",
             "matched_profile": matched_profile,
@@ -1225,6 +1249,30 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
         }
 
     title = "Топ-10 вакансий для специалиста"
+    if matched_specialist:
+        query_entity = matched_specialist
+        if rate is not None:
+            query_entity = {**matched_specialist, "rate_min": int(rate), "rate_max": int(rate)}
+        matched_profile = _matched_profile_label(query_entity, None)
+        stored_hits = matching_use_cases.list_stored_vacancy_matches_for_specialist(
+            engine,
+            query_entity,
+            limit=max(limit * 10, 100),
+        )
+        if rate is not None:
+            stored_hits = [hit for hit in stored_hits if float((hit.get("score_components") or {}).get("rate_score") or 0.0) > 0.0]
+        stored_hits = stored_hits[:limit]
+        if stored_hits:
+            items = [_manual_item_from_vacancy(hit) for hit in stored_hits]
+            return {
+                "mode": effective_mode,
+                "title": title,
+                "description": "Текст распознан как сохранённый специалист, поэтому ручной прогон показывает сохранённые совпадения из таблицы matches. Процент совпадает с экраном совпадений.",
+                "matched_profile": matched_profile,
+                "items": items,
+                "sections": [{"id": "vacancies", "title": "Вакансии", "empty_text": "Совпадений нет", "items": items}],
+            }
+
     all_hits = matching_use_cases.list_active_vacancies_for_matching(engine)
     ranked_hits = matching_use_cases.rank_vacancy_hits(query_entity, all_hits)
     filtered = [hit for hit in ranked_hits if matching_use_cases.passes_match_threshold(hit)]
@@ -1233,7 +1281,7 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
     filtered = filtered[:limit]
     items = [_manual_item_from_vacancy(hit) for hit in filtered]
     return {
-        "mode": mode,
+        "mode": effective_mode,
         "title": title,
         "description": "Ручной прогон использует те же активные вакансии и бизнес-ранжирование, что и экран совпадений. Процент считается из роли, стека, грейда, ставки, локации и семантики.",
         "matched_profile": matched_profile,

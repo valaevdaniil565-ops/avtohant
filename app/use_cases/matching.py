@@ -2167,6 +2167,8 @@ def _manual_lookup_similarity(query_text: Any, candidate_text: Any) -> tuple[flo
 
 def _manual_lookup_is_confident(score: float, overlap_count: int, query_text: Any) -> bool:
     query_tokens_count = len(_manual_lookup_tokens(query_text))
+    if 2 <= query_tokens_count <= 8 and score >= 0.92 and overlap_count >= 2:
+        return True
     if score >= 0.82 and overlap_count >= 5:
         return True
     if score >= 0.60 and overlap_count >= 8:
@@ -2174,6 +2176,21 @@ def _manual_lookup_is_confident(score: float, overlap_count: int, query_text: An
     if score >= 0.45 and overlap_count >= 14 and query_tokens_count >= 18:
         return True
     return False
+
+
+def _manual_lookup_best_score(query_text: Any, candidate_texts: list[Any]) -> tuple[float, int]:
+    non_empty_texts = [str(value or "").strip() for value in candidate_texts if str(value or "").strip()]
+    if not non_empty_texts:
+        return 0.0, 0
+    score, overlap_count = max(
+        (_manual_lookup_similarity(query_text, candidate_text) for candidate_text in non_empty_texts),
+        default=(0.0, 0),
+        key=lambda item: (item[0], item[1]),
+    )
+    combined_score, combined_overlap = _manual_lookup_similarity(query_text, "\n".join(non_empty_texts))
+    if (combined_score, combined_overlap) > (score, overlap_count):
+        score, overlap_count = combined_score, combined_overlap
+    return score, overlap_count
 
 
 def find_active_vacancy_for_manual_text(engine, text_value: str, *, candidate_limit: int = 2000) -> Optional[dict[str, Any]]:
@@ -2228,14 +2245,84 @@ def find_active_vacancy_for_manual_text(engine, text_value: str, *, candidate_li
             candidate.get("role"),
             candidate.get("source_display"),
         ]
-        score, overlap_count = max(
-            (_manual_lookup_similarity(query_text, candidate_text) for candidate_text in candidate_texts if str(candidate_text or "").strip()),
-            default=(0.0, 0),
-            key=lambda item: (item[0], item[1]),
-        )
-        combined_score, combined_overlap = _manual_lookup_similarity(query_text, "\n".join(str(value or "") for value in candidate_texts))
-        if (combined_score, combined_overlap) > (score, overlap_count):
-            score, overlap_count = combined_score, combined_overlap
+        score, overlap_count = _manual_lookup_best_score(query_text, candidate_texts)
+        if (score, overlap_count) > (best_score, best_overlap):
+            best = candidate
+            best_score = score
+            best_overlap = overlap_count
+
+    if not best or not _manual_lookup_is_confident(best_score, best_overlap, query_text):
+        return None
+    best["manual_lookup_score"] = best_score
+    best["manual_lookup_overlap"] = best_overlap
+    return best
+
+
+def find_active_specialist_for_manual_text(
+    engine,
+    text_value: str,
+    *,
+    candidate_limit: int = 3000,
+    own_bench_url: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    query_text = str(text_value or "").strip()
+    if not query_text:
+        return None
+    own_url = (own_bench_url or "").strip()
+    own_bench_condition = _own_bench_specialist_condition_sql(include_own_url=True)
+    sql = text(
+        f"""
+        SELECT
+          s.id, s.role, s.stack::text AS stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.description, s.original_text, s.is_internal,
+          0.0 AS sim,
+          (
+            SELECT COALESCE(src.external_url, src.message_url)
+            FROM sources src
+            WHERE src.entity_type='specialist' AND src.entity_id=s.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS url,
+          (
+            SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
+            FROM sources src
+            WHERE src.entity_type='specialist' AND src.entity_id=s.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_display,
+          (
+            SELECT src.source_meta::text
+            FROM sources src
+            WHERE src.entity_type='specialist' AND src.entity_id=s.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_meta,
+          {own_bench_condition} AS is_own_bench_source
+        FROM specialists s
+        WHERE s.status='active'
+          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+        ORDER BY s.updated_at DESC
+        LIMIT :candidate_limit
+        """
+    )
+    with engine.begin() as connection:
+        rows = connection.execute(
+            sql,
+            {"candidate_limit": max(100, min(int(candidate_limit), 10000)), "own_url": own_url},
+        ).mappings().all()
+
+    best: dict[str, Any] | None = None
+    best_score = 0.0
+    best_overlap = 0
+    for row in rows:
+        candidate = _hydrate_match_entity(dict(row), entity_type="specialist")
+        candidate_texts = [
+            candidate.get("original_text"),
+            candidate.get("description"),
+            " ".join(_iter_match_texts(candidate.get("stack"))),
+            candidate.get("role"),
+            candidate.get("source_display"),
+        ]
+        score, overlap_count = _manual_lookup_best_score(query_text, candidate_texts)
         if (score, overlap_count) > (best_score, best_overlap):
             best = candidate
             best_score = score
@@ -2309,6 +2396,86 @@ def list_stored_specialist_matches_for_vacancy(
         hit = _hydrate_match_entity(dict(row), entity_type="specialist")
         stored_rate_score = _budget_alignment_score(_rate_anchor(vacancy), _rate_anchor(hit))
         ranked = rank_specialist_hit(vacancy, hit)
+        if ranked:
+            components = dict(ranked.get("score_components") or {})
+            components["stored_match_score"] = stored_score
+            if components.get("rate_score") is None:
+                components["rate_score"] = stored_rate_score
+            ranked["score_components"] = components
+            ranked["sim"] = stored_score or float(ranked.get("sim") or 0.0)
+            ranked["stored_match_rank"] = row.get("rank")
+            out.append(ranked)
+            continue
+        fallback = dict(hit)
+        fallback["sim"] = stored_score
+        fallback["stored_match_rank"] = row.get("rank")
+        fallback["score_components"] = {
+            "final_score": stored_score,
+            "stored_match_score": stored_score,
+            "rate_score": stored_rate_score,
+            "stack_overlap": [],
+        }
+        out.append(fallback)
+    return out
+
+
+def list_stored_vacancy_matches_for_specialist(
+    engine,
+    specialist: dict[str, Any],
+    *,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    specialist_id = str((specialist or {}).get("id") or "").strip()
+    if not specialist_id:
+        return []
+    sql = text(
+        """
+        SELECT
+          m.similarity_score,
+          m.rank,
+          v.id, v.role, v.stack::text AS stack, v.grade, v.rate_min, v.rate_max, v.currency, v.location, v.description, v.original_text,
+          (
+            SELECT COALESCE(src.external_url, src.message_url)
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS url,
+          (
+            SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_display,
+          (
+            SELECT src.source_meta::text
+            FROM sources src
+            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
+            ORDER BY src.created_at DESC
+            LIMIT 1
+          ) AS source_meta
+        FROM matches m
+        JOIN vacancies v ON v.id = m.vacancy_id
+        WHERE m.specialist_id = CAST(:specialist_id AS uuid)
+          AND v.status='active'
+          AND (v.expires_at IS NULL OR v.expires_at > NOW())
+        ORDER BY m.rank ASC, m.similarity_score DESC, m.created_at DESC
+        LIMIT :limit
+        """
+    )
+    with engine.begin() as connection:
+        rows = connection.execute(
+            sql,
+            {"specialist_id": specialist_id, "limit": max(1, min(int(limit), 100))},
+        ).mappings().all()
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        stored_score = max(0.0, min(1.0, float(row.get("similarity_score") or 0.0)))
+        hit = _hydrate_match_entity(dict(row), entity_type="vacancy")
+        stored_rate_score = _budget_alignment_score(_rate_anchor(hit), _rate_anchor(specialist))
+        ranked = rank_vacancy_hit(specialist, hit)
         if ranked:
             components = dict(ranked.get("score_components") or {})
             components["stored_match_score"] = stored_score
