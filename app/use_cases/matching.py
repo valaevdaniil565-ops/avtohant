@@ -2571,6 +2571,19 @@ def list_recent_matches(
         hydrated["specialist_description"] = specialist_entity.get("description")
         hydrated["specialist_source_display"] = specialist_entity.get("source_display")
         hydrated["specialist_source_meta"] = specialist_entity.get("source_meta")
+        ranked = rank_specialist_hit(
+            vacancy_entity,
+            {
+                **specialist_entity,
+                "semantic_sim": item.get("similarity_score"),
+                "sim": item.get("similarity_score"),
+            },
+        )
+        if ranked:
+            components = dict(ranked.get("score_components") or {})
+            components["stored_match_score"] = float(item.get("similarity_score") or 0.0)
+            hydrated["score_components"] = components
+            hydrated["stack_overlap"] = components.get("stack_overlap") or []
         filtered.append(_sanitize_match_payload(hydrated))
         if len(filtered) >= limit:
             break
