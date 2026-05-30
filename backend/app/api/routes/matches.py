@@ -61,7 +61,7 @@ def list_matches(
             list_recent_matches(engine, limit=limit, source_fetcher=source_fetcher, own_bench_url=own_bench_url),
             list_recent_matches(engine, limit=limit, source_fetcher=source_fetcher, source_scope="own", own_bench_url=own_bench_url),
         )
-        if not any(bool(item.get("is_internal")) or bool(item.get("is_own_bench_source")) for item in items):
+        if not any(bool(item.get("is_own_bench_source")) for item in items):
             items = _merge_match_items(items, list_live_own_bench_matches(engine, limit=limit, own_bench_url=own_bench_url))
     return {
         "status": "ok",

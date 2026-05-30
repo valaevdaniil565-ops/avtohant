@@ -268,6 +268,36 @@ def _extract_registry_specialist_name_from_payload(payload: dict[str, Any], *, r
     return candidate
 
 
+def _has_registry_name_or_contact(raw_text: str, payload: dict[str, Any]) -> bool:
+    return _resolve_registry_specialist_name(raw_text, payload) != "-" or bool(_extract_registry_contact_tokens(raw_text, payload))
+
+
+def _has_registry_profile(payload: dict[str, Any]) -> bool:
+    role = str((payload or {}).get("role") or "").strip()
+    role_norm = role.casefold()
+    stack = [str(item or "").strip() for item in ((payload or {}).get("stack") or []) if str(item or "").strip()]
+    invalid_roles = {"", "-", "—", "unknown", "none", "null", "специалист", "кандидат"}
+    return role_norm not in invalid_roles or bool(stack)
+
+
+def _is_registry_specialist_candidate(raw_text: str, payload: dict[str, Any]) -> bool:
+    text_value = str(raw_text or "").strip()
+    if not text_value:
+        return False
+    lowered = _normalize_identity_part(text_value)
+    noise_markers = (
+        "итого",
+        "total",
+        "комментарий",
+        "примечание",
+        "легенда",
+        "пример заполнения",
+    )
+    if any(marker in lowered for marker in noise_markers) and not _has_registry_name_or_contact(text_value, payload):
+        return False
+    return _has_registry_name_or_contact(text_value, payload) and _has_registry_profile(payload)
+
+
 def _resolve_registry_specialist_name(raw_text: str, payload: dict[str, Any]) -> str:
     from_text = _extract_registry_specialist_name(raw_text)
     if from_text != "-":
@@ -347,6 +377,7 @@ def _upsert_registry_row(
     specialist_id: str | None,
     parse_status: str,
     last_error: str | None,
+    is_active: bool = True,
 ) -> None:
     q = text(
         """
@@ -373,7 +404,7 @@ def _upsert_registry_row(
           CAST(:parsed_payload AS jsonb),
           :specialist_id,
           :parse_status,
-          TRUE,
+          :is_active,
           :last_error,
           NOW(),
           NOW()
@@ -384,7 +415,7 @@ def _upsert_registry_row(
           parsed_payload = EXCLUDED.parsed_payload,
           specialist_id = COALESCE(EXCLUDED.specialist_id, own_specialists_registry.specialist_id),
           parse_status = EXCLUDED.parse_status,
-          is_active = TRUE,
+          is_active = EXCLUDED.is_active,
           last_error = EXCLUDED.last_error,
           last_synced_at = NOW(),
           updated_at = NOW()
@@ -403,6 +434,7 @@ def _upsert_registry_row(
                 "specialist_id": specialist_id,
                 "parse_status": parse_status,
                 "last_error": last_error,
+                "is_active": is_active,
             },
         )
 
@@ -654,7 +686,7 @@ async def sync_own_specialists_registry(
         raise RuntimeError(res.error or "registry fetch failed")
 
     seen_keys: set[str] = set()
-    stats = {"rows": 0, "saved": 0, "failed": 0, "deactivated": 0}
+    stats = {"rows": 0, "saved": 0, "failed": 0, "ignored": 0, "deactivated": 0}
     existing_by_registry_key, existing_by_identity_key = _load_registry_bindings(engine, source_url)
 
     for idx, item in enumerate(res.items, start=1):
@@ -672,6 +704,25 @@ async def sync_own_specialists_registry(
             specialist, parse_warning = await _extract_registry_specialist_payload(ollama, pre, raw_text)
             if parse_warning:
                 specialist["parse_warning"] = parse_warning
+            if not _is_registry_specialist_candidate(raw_text, specialist):
+                previous_binding = existing_by_registry_key.get(registry_key)
+                _upsert_registry_row(
+                    engine,
+                    registry_key=registry_key,
+                    identity_key=None,
+                    source_url=source_url,
+                    locator=locator,
+                    raw_text=raw_text,
+                    parsed_payload=specialist,
+                    specialist_id=None,
+                    parse_status="ignored",
+                    last_error="not_a_grounded_specialist_row",
+                    is_active=False,
+                )
+                if previous_binding:
+                    _deactivate_unbound_internal_specialist(engine, previous_binding.specialist_id)
+                stats["ignored"] += 1
+                continue
             specialist["is_available"] = resolve_specialist_is_available(specialist, raw_text)
             identity_key = _build_registry_identity_key(source_url, raw_text, specialist, locator)
             status = "active" if bool(specialist.get("is_available", True)) else "hired"
@@ -698,6 +749,7 @@ async def sync_own_specialists_registry(
                 specialist_id=specialist_id,
                 parse_status="ok",
                 last_error=None,
+                is_active=True,
             )
             existing_binding = RegistryBinding(registry_key=registry_key, identity_key=identity_key, specialist_id=specialist_id)
             existing_by_registry_key[registry_key] = existing_binding
@@ -738,7 +790,11 @@ async def sync_own_specialists_registry(
                 specialist_id=None,
                 parse_status="failed",
                 last_error=f"{type(e).__name__}: {e}",
+                is_active=False,
             )
+            previous_binding = existing_by_registry_key.get(registry_key)
+            if previous_binding:
+                _deactivate_unbound_internal_specialist(engine, previous_binding.specialist_id)
             stats["failed"] += 1
 
     stale_keys = set(existing_by_registry_key) - seen_keys
@@ -753,6 +809,8 @@ async def sync_own_specialists_registry(
                 SELECT COUNT(*)
                 FROM own_specialists_registry
                 WHERE source_url = :source_url AND is_active = TRUE
+                  AND parse_status = 'ok'
+                  AND specialist_id IS NOT NULL
                 """
             ),
             {"source_url": source_url},

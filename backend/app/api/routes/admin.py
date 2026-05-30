@@ -436,6 +436,31 @@ def _prune_stale_matches(engine) -> int:
     return int(result.rowcount or 0)
 
 
+def _dedupe_match_rows(engine) -> int:
+    query = text(
+        """
+        DELETE FROM matches m
+        USING (
+          SELECT ctid
+          FROM (
+            SELECT
+              ctid,
+              ROW_NUMBER() OVER (
+                PARTITION BY vacancy_id, specialist_id
+                ORDER BY similarity_score DESC, updated_at DESC NULLS LAST, created_at DESC NULLS LAST
+              ) AS rn
+            FROM matches
+          ) ranked
+          WHERE ranked.rn > 1
+        ) duplicates
+        WHERE m.ctid = duplicates.ctid
+        """
+    )
+    with engine.begin() as connection:
+        result = connection.execute(query)
+    return int(result.rowcount or 0)
+
+
 FULL_REFRESH_LIMIT = 5000
 TELEGRAM_REFRESH_BACKFILL_LIMIT = 100
 TELEGRAM_REFRESH_BACKFILL_TIMEOUT_SEC = 45
@@ -566,7 +591,9 @@ def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> Matchin
     specialists = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=own_bench_url)
     processed_vacancies = 0
     updated_matches = 0
+    skipped_empty_matches = 0
     effective_limit = FULL_REFRESH_LIMIT if limit <= 0 else max(1, min(limit, FULL_REFRESH_LIMIT))
+    _dedupe_match_rows(engine)
     for vacancy in list_vacancies(engine, limit=effective_limit, offset=0):
         vacancy = _repair_saved_vacancy_for_matching(engine, vacancy)
         query_emb = vacancy.get("embedding_text")
@@ -588,15 +615,25 @@ def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> Matchin
         candidate_pool = _select_matching_candidates(vacancy, vector_hits, specialists)
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(vacancy, candidate_pool)
         ranked_hits = [hit for hit in ranked_hits if matching_use_cases.passes_match_threshold(hit)]
+        if not ranked_hits:
+            skipped_empty_matches += 1
+            processed_vacancies += 1
+            continue
         matching_use_cases.upsert_matches(engine, str(vacancy["id"]), ranked_hits)
         processed_vacancies += 1
         updated_matches += len(ranked_hits)
+    _dedupe_match_rows(engine)
 
     write_audit_event(
         engine,
         event_type="matching.rebuild",
         entity_type="system",
-        payload={"processed_vacancies": processed_vacancies, "updated_matches": updated_matches, "limit": effective_limit},
+        payload={
+            "processed_vacancies": processed_vacancies,
+            "updated_matches": updated_matches,
+            "skipped_empty_matches": skipped_empty_matches,
+            "limit": effective_limit,
+        },
     )
     return MatchingRebuildResponse(status="ok", processed_vacancies=processed_vacancies, updated_matches=updated_matches)
 

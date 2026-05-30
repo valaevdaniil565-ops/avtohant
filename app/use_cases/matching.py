@@ -14,39 +14,14 @@ OWN_BENCH_MATCH_THRESHOLD = 0.45
 
 
 def _own_bench_specialist_condition_sql(*, include_own_url: bool = True, specialist_alias: str = "s") -> str:
-    source_url_filter = ""
-    if include_own_url:
-        source_url_filter = """
-              OR (
-                :own_url <> ''
-                AND (
-                  COALESCE(src.message_url, '') = :own_url
-                  OR COALESCE(src.external_url, '') = :own_url
-                  OR COALESCE(src.source_meta ->> 'source_url', '') = :own_url
-                  OR COALESCE(src.source_meta ->> 'external_url', '') = :own_url
-                )
-              )
-        """
     registry_url_filter = "AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)" if include_own_url else ""
     return f"""
           (
-            COALESCE({specialist_alias}.is_internal, FALSE) = TRUE
-            OR EXISTS(
+            EXISTS(
               SELECT 1 FROM own_specialists_registry reg
               WHERE reg.specialist_id = {specialist_alias}.id
                 AND reg.is_active = TRUE
                 {registry_url_filter}
-            )
-            OR EXISTS(
-              SELECT 1 FROM sources src
-              WHERE src.entity_type = 'specialist'
-                AND src.entity_id = {specialist_alias}.id
-                AND (
-                  src.source_type = 'own_registry_sync'
-                  OR src.external_kind = 'own_registry'
-                  OR src.chat_title = 'own_specialists_registry'
-                  {source_url_filter}
-                )
             )
           )
     """
@@ -61,7 +36,7 @@ def _source_scope_filter_sql(source_scope: Optional[str], own_condition: str) ->
 
 
 def is_own_bench_hit(hit: dict[str, Any]) -> bool:
-    return _truthy(hit.get("is_own_bench_source")) or _truthy(hit.get("is_internal"))
+    return _truthy(hit.get("is_own_bench_source"))
 
 
 def match_threshold_for_hit(hit: dict[str, Any]) -> float:
@@ -756,7 +731,7 @@ def _hydrate_match_entity(item: dict[str, Any], *, entity_type: str) -> dict[str
     if entity_type == "specialist":
         hydrated["specialist_source_meta"] = source_meta
         hydrated["is_internal"] = _truthy(hydrated.get("is_internal"))
-        hydrated["is_own_bench_source"] = _truthy(hydrated.get("is_own_bench_source")) or hydrated["is_internal"]
+        hydrated["is_own_bench_source"] = _truthy(hydrated.get("is_own_bench_source"))
     if entity_type == "vacancy":
         hydrated["vacancy_source_meta"] = source_meta
     return hydrated
@@ -1981,7 +1956,7 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
         location_score,
         secondary_score,
         semantic_score,
-        1 if bool(hit.get("is_internal")) else 0,
+        1 if bool(hit.get("is_own_bench_source")) else 0,
     )
     return ranked_hit
 
@@ -2056,7 +2031,7 @@ def rank_vacancy_hits(bench: Any, hits: list[dict[str, Any]]) -> list[dict[str, 
 
 
 def extract_own_bench_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [hit for hit in hits if _truthy(hit.get("is_own_bench_source")) or _truthy(hit.get("is_internal"))]
+    return [hit for hit in hits if _truthy(hit.get("is_own_bench_source"))]
 
 
 def upsert_matches(engine, vacancy_id: str, specialist_hits: list[dict[str, Any]]) -> None:

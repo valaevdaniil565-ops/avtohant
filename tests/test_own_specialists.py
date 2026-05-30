@@ -5,6 +5,7 @@ from app.services.own_specialists import (
     _build_registry_source_meta,
     _extract_registry_specialist_name,
     _extract_registry_specialist_payload,
+    _is_registry_specialist_candidate,
     _resolve_registry_specialist_name,
 )
 from app.pipeline import preprocess_for_llm
@@ -86,6 +87,33 @@ def test_resolve_registry_specialist_name_ignores_payload_role_like_name():
         raw_text,
         {"name": "Python Developer", "role": "Python Developer"},
     ) == "-"
+
+
+def test_registry_candidate_rejects_ungrounded_phantom_row():
+    raw_text = (
+        "Роль: Python Developer\n"
+        "Стек: Python, FastAPI\n"
+        "Ставка: 200000"
+    )
+
+    assert not _is_registry_specialist_candidate(
+        raw_text,
+        {"name": "Марина Б.", "role": "Python Developer", "stack": ["Python", "FastAPI"]},
+    )
+
+
+def test_registry_candidate_accepts_grounded_person_row():
+    raw_text = (
+        "Имя: Дарья И.\n"
+        "Роль: UX / UI\n"
+        "Стек: Figma, UX, UI\n"
+        "Ставка: 2500"
+    )
+
+    assert _is_registry_specialist_candidate(
+        raw_text,
+        {"name": "Дарья И.", "role": "UX / UI", "stack": ["Figma", "UX", "UI"]},
+    )
 
 
 def test_registry_identity_key_is_stable_when_locator_changes():

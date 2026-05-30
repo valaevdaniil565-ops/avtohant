@@ -1004,7 +1004,7 @@ def _matched_profile_label(query_entity: dict[str, Any], profile: dict[str, Any]
 
 
 def _is_own_bench_hit(hit: dict[str, Any]) -> bool:
-    return bool(hit.get("is_own_bench_source")) or bool(hit.get("is_internal"))
+    return bool(hit.get("is_own_bench_source"))
 
 
 def _merge_manual_specialist_hits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
