@@ -2580,6 +2580,7 @@ def list_recent_matches(
           m.similarity_score,
           m.rank,
           m.created_at,
+          m.created_at AS match_created_at,
           v.role AS vacancy_role,
           v.company AS vacancy_company,
           v.stack::text AS vacancy_stack,

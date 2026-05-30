@@ -562,7 +562,7 @@ def _upsert_internal_specialist(
           :desc, :orig,
           CAST(:emb AS vector),
           :status,
-          NOW() + interval '30 days',
+          NULL,
           :hired_at,
           TRUE
         )
@@ -578,9 +578,9 @@ def _upsert_internal_specialist(
           description = EXCLUDED.description,
           original_text = EXCLUDED.original_text,
           embedding = COALESCE(EXCLUDED.embedding, specialists.embedding),
-          status = EXCLUDED.status,
-          expires_at = NOW() + interval '30 days',
-          hired_at = EXCLUDED.hired_at,
+          status = CASE WHEN specialists.status = 'hidden' THEN specialists.status ELSE EXCLUDED.status END,
+          expires_at = NULL,
+          hired_at = CASE WHEN specialists.status = 'hidden' THEN specialists.hired_at ELSE EXCLUDED.hired_at END,
           is_internal = TRUE,
           updated_at = NOW()
         RETURNING id
@@ -706,6 +706,7 @@ async def sync_own_specialists_registry(
                 specialist["parse_warning"] = parse_warning
             if not _is_registry_specialist_candidate(raw_text, specialist):
                 previous_binding = existing_by_registry_key.get(registry_key)
+                retained_specialist_id = previous_binding.specialist_id if previous_binding else None
                 _upsert_registry_row(
                     engine,
                     registry_key=registry_key,
@@ -714,18 +715,16 @@ async def sync_own_specialists_registry(
                     locator=locator,
                     raw_text=raw_text,
                     parsed_payload=specialist,
-                    specialist_id=None,
+                    specialist_id=retained_specialist_id,
                     parse_status="ignored",
                     last_error="not_a_grounded_specialist_row",
-                    is_active=False,
+                    is_active=bool(retained_specialist_id),
                 )
-                if previous_binding:
-                    _deactivate_unbound_internal_specialist(engine, previous_binding.specialist_id)
                 stats["ignored"] += 1
                 continue
             specialist["is_available"] = resolve_specialist_is_available(specialist, raw_text)
             identity_key = _build_registry_identity_key(source_url, raw_text, specialist, locator)
-            status = "active" if bool(specialist.get("is_available", True)) else "hired"
+            status = "active"
             emb, embedding_warning = _embed_registry_specialist_payload(ollama, specialist)
             if embedding_warning:
                 specialist["embedding_warning"] = embedding_warning
@@ -779,6 +778,8 @@ async def sync_own_specialists_registry(
             stats["saved"] += 1
         except Exception as e:
             log.warning("Own specialist row sync failed locator=%s error=%s", locator, type(e).__name__)
+            previous_binding = existing_by_registry_key.get(registry_key)
+            retained_specialist_id = previous_binding.specialist_id if previous_binding else None
             _upsert_registry_row(
                 engine,
                 registry_key=registry_key,
@@ -787,20 +788,15 @@ async def sync_own_specialists_registry(
                 locator=locator,
                 raw_text=raw_text,
                 parsed_payload=None,
-                specialist_id=None,
+                specialist_id=retained_specialist_id,
                 parse_status="failed",
                 last_error=f"{type(e).__name__}: {e}",
-                is_active=False,
+                is_active=bool(retained_specialist_id),
             )
-            previous_binding = existing_by_registry_key.get(registry_key)
-            if previous_binding:
-                _deactivate_unbound_internal_specialist(engine, previous_binding.specialist_id)
             stats["failed"] += 1
 
     stale_keys = set(existing_by_registry_key) - seen_keys
-    for registry_key in stale_keys:
-        _deactivate_registry_row(engine, registry_key, existing_by_registry_key[registry_key].specialist_id)
-        stats["deactivated"] += 1
+    stats["retained_missing"] = len(stale_keys)
 
     with engine.begin() as c:
         active_rows = c.execute(
@@ -809,7 +805,6 @@ async def sync_own_specialists_registry(
                 SELECT COUNT(*)
                 FROM own_specialists_registry
                 WHERE source_url = :source_url AND is_active = TRUE
-                  AND parse_status = 'ok'
                   AND specialist_id IS NOT NULL
                 """
             ),
