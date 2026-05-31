@@ -399,41 +399,7 @@ def _select_matching_candidates(
 
 
 def _prune_stale_matches(engine) -> int:
-    query = text(
-        """
-        DELETE FROM matches m
-        USING vacancies v, specialists s
-        WHERE m.vacancy_id = v.id
-          AND m.specialist_id = s.id
-          AND (
-            v.status <> 'active'
-            OR s.status <> 'active'
-            OR (v.expires_at IS NOT NULL AND v.expires_at <= NOW())
-            OR COALESCE(
-              (
-                SELECT COALESCE(
-                  raw.message_date,
-                  NULLIF(src.source_meta ->> 'message_date', '')::timestamptz
-                )
-                FROM sources src
-                LEFT JOIN tg_messages_raw raw ON raw.message_url = src.message_url
-                WHERE src.entity_type = 'vacancy' AND src.entity_id = v.id
-                ORDER BY COALESCE(
-                  raw.message_date,
-                  NULLIF(src.source_meta ->> 'message_date', '')::timestamptz
-                ) DESC NULLS LAST,
-                src.created_at DESC
-                LIMIT 1
-              ),
-              v.created_at,
-              v.updated_at
-            ) < NOW() - INTERVAL '14 days'
-          )
-        """
-    )
-    with engine.begin() as connection:
-        result = connection.execute(query)
-    return int(result.rowcount or 0)
+    return 0
 
 
 def _dedupe_match_rows(engine) -> int:

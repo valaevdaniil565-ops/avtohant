@@ -2035,7 +2035,6 @@ def extract_own_bench_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def upsert_matches(engine, vacancy_id: str, specialist_hits: list[dict[str, Any]]) -> None:
-    delete_sql = text("DELETE FROM matches WHERE vacancy_id = CAST(:vid AS uuid)")
     sql = text(
         """
         INSERT INTO matches(vacancy_id, specialist_id, similarity_score, rank)
@@ -2047,13 +2046,11 @@ def upsert_matches(engine, vacancy_id: str, specialist_hits: list[dict[str, Any]
         """
     )
     with engine.begin() as connection:
-        connection.execute(delete_sql, {"vid": vacancy_id})
         for rank, hit in enumerate(specialist_hits, start=1):
             connection.execute(sql, {"vid": vacancy_id, "sid": hit["id"], "score": float(hit.get("sim") or 0.0), "rank": rank})
 
 
 def upsert_matches_reverse(engine, specialist_id: str, vacancy_hits: list[dict[str, Any]]) -> None:
-    delete_sql = text("DELETE FROM matches WHERE specialist_id = CAST(:sid AS uuid)")
     sql = text(
         """
         INSERT INTO matches(vacancy_id, specialist_id, similarity_score, rank)
@@ -2065,7 +2062,6 @@ def upsert_matches_reverse(engine, specialist_id: str, vacancy_hits: list[dict[s
         """
     )
     with engine.begin() as connection:
-        connection.execute(delete_sql, {"sid": specialist_id})
         for rank, hit in enumerate(vacancy_hits, start=1):
             connection.execute(sql, {"vid": hit["id"], "sid": specialist_id, "score": float(hit.get("sim") or 0.0), "rank": rank})
 
@@ -2568,17 +2564,19 @@ def list_recent_matches(
     source_scope: Optional[str] = None,
     own_bench_url: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    raw_limit = max(limit * 10, limit)
+    raw_limit = max(limit, 1)
     own_url = (own_bench_url or "").strip()
     own_bench_condition = _own_bench_specialist_condition_sql(include_own_url=True)
     scope_filter = _source_scope_filter_sql(source_scope, own_bench_condition)
     query = text(
         f"""
         SELECT
+          m.id AS match_id,
           m.vacancy_id,
           m.specialist_id,
           m.similarity_score,
           m.rank,
+          m.hr_feedback,
           m.created_at,
           m.created_at AS match_created_at,
           v.role AS vacancy_role,
@@ -2649,8 +2647,7 @@ def list_recent_matches(
         FROM matches m
         LEFT JOIN vacancies v ON v.id = m.vacancy_id
         LEFT JOIN specialists s ON s.id = m.specialist_id
-        WHERE COALESCE(v.status, 'active') = 'active'
-          AND COALESCE(s.status, 'active') = 'active'
+        WHERE COALESCE(m.hr_feedback, '') NOT IN ('approved', 'rejected')
           {scope_filter}
         ORDER BY m.similarity_score DESC, m.created_at DESC, m.rank ASC
         LIMIT :raw_limit
@@ -2661,10 +2658,6 @@ def list_recent_matches(
     items = [dict(row) for row in rows]
     filtered: list[dict[str, Any]] = []
     for item in items:
-        if str(item.get("vacancy_status") or "active").strip().lower() != "active":
-            continue
-        if str(item.get("specialist_status") or "active").strip().lower() != "active":
-            continue
         vacancy_entity = _hydrate_match_entity(
             {
                 "role": item.get("vacancy_role"),

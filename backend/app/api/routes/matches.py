@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Query
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import text
 
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_setting
 from app.use_cases.matching import list_live_own_bench_matches, list_recent_matches
@@ -6,6 +10,10 @@ from backend.app.api.deps import get_source_fetcher
 from backend.app.db.session import get_engine
 
 router = APIRouter()
+
+
+class MatchFeedbackRequest(BaseModel):
+    action: Literal["approve", "reject", "approved", "rejected"]
 
 
 def _match_identity(item: dict[str, object]) -> tuple[object, object]:
@@ -32,7 +40,7 @@ def _own_bench_url(engine) -> str:
 @router.get("")
 def list_matches(
     with_live_refs: bool = False,
-    limit: int = Query(default=200, ge=1, le=1000),
+    limit: int = Query(default=10000, ge=1, le=10000),
     scope: str | None = Query(default=None, pattern="^(own|partner|all)?$"),
 ) -> dict[str, object]:
     engine = get_engine()
@@ -67,3 +75,30 @@ def list_matches(
         "status": "ok",
         "items": items,
     }
+
+
+@router.post("/{vacancy_id}/{specialist_id}/feedback")
+def set_match_feedback(vacancy_id: str, specialist_id: str, payload: MatchFeedbackRequest) -> dict[str, object]:
+    feedback = "approved" if payload.action in {"approve", "approved"} else "rejected"
+    query = text(
+        """
+        UPDATE matches
+        SET hr_feedback = :feedback,
+            updated_at = NOW()
+        WHERE vacancy_id = CAST(:vacancy_id AS uuid)
+          AND specialist_id = CAST(:specialist_id AS uuid)
+        RETURNING id, vacancy_id, specialist_id, hr_feedback
+        """
+    )
+    with get_engine().begin() as connection:
+        row = connection.execute(
+            query,
+            {
+                "feedback": feedback,
+                "vacancy_id": vacancy_id,
+                "specialist_id": specialist_id,
+            },
+        ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Match not found")
+    return {"status": "ok", "item": dict(row)}
