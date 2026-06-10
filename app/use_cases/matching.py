@@ -1637,14 +1637,73 @@ def _final_business_score(
     location_score: float,
     semantic_score: float,
 ) -> float:
-    score = 0.46 * max(0.0, min(1.0, primary_score))
-    score += 0.38 * max(0.0, min(1.0, stack_score))
-    score += 0.06 * max(0.0, min(1.0, secondary_score))
-    score += 0.05 * max(0.0, min(1.0, grade_score))
-    score += 0.03 * max(0.0, min(1.0, rate_score))
-    score += 0.01 * max(0.0, min(1.0, location_score))
-    score += 0.01 * max(0.0, min(1.0, semantic_score))
+    score = MATCH_SCORE_WEIGHTS["primary_score"] * max(0.0, min(1.0, primary_score))
+    score += MATCH_SCORE_WEIGHTS["stack_score"] * max(0.0, min(1.0, stack_score))
+    score += MATCH_SCORE_WEIGHTS["secondary_score"] * max(0.0, min(1.0, secondary_score))
+    score += MATCH_SCORE_WEIGHTS["grade_score"] * max(0.0, min(1.0, grade_score))
+    score += MATCH_SCORE_WEIGHTS["rate_score"] * max(0.0, min(1.0, rate_score))
+    score += MATCH_SCORE_WEIGHTS["location_score"] * max(0.0, min(1.0, location_score))
+    score += MATCH_SCORE_WEIGHTS["semantic_score"] * max(0.0, min(1.0, semantic_score))
     return round(max(0.0, min(1.0, score)), 4)
+
+
+MATCH_SCORE_WEIGHTS = {
+    "primary_score": 0.46,
+    "stack_score": 0.38,
+    "secondary_score": 0.06,
+    "grade_score": 0.05,
+    "rate_score": 0.03,
+    "location_score": 0.01,
+    "semantic_score": 0.01,
+}
+
+MATCH_SCORE_LABELS = {
+    "primary_score": "роль/направление",
+    "stack_score": "стек и ключевые навыки",
+    "secondary_score": "дополнительные признаки",
+    "grade_score": "грейд",
+    "rate_score": "ставка",
+    "location_score": "локация/формат",
+    "semantic_score": "семантическая близость текста",
+}
+
+
+def _bounded_score(value: Any) -> float:
+    try:
+        score = float(value or 0.0)
+    except (TypeError, ValueError):
+        score = 0.0
+    return max(0.0, min(1.0, score))
+
+
+def _score_breakdown(**scores: float) -> dict[str, Any]:
+    contributions = {
+        key: round(MATCH_SCORE_WEIGHTS[key] * _bounded_score(scores.get(key)), 4)
+        for key in MATCH_SCORE_WEIGHTS
+    }
+
+
+def _stored_score_breakdown(stored_score: float, *, rate_score: float = 0.0) -> dict[str, Any]:
+    return {
+        "weights": {},
+        "labels": {
+            "stored_match_score": "сохранённая оценка совпадения",
+            "rate_score": "ставка",
+        },
+        "contributions": {
+            "stored_match_score": _bounded_score(stored_score),
+            "rate_score": _bounded_score(rate_score),
+        },
+        "formula": "Сохранённое совпадение из БД: пара оставлена в выдаче, потому что была рассчитана ранее и не отклонена вручную.",
+        "calculation": "Для этой пары нет полной разбивки факторов в сохранённой строке. Показываем сохранённый процент и доступные пересчитанные признаки.",
+    }
+    return {
+        "weights": dict(MATCH_SCORE_WEIGHTS),
+        "labels": dict(MATCH_SCORE_LABELS),
+        "contributions": contributions,
+        "formula": "46% роль + 38% стек + 6% доп. признаки + 5% грейд + 3% ставка + 1% локация + 1% семантика",
+        "calculation": "Итоговый процент = сумма вкладов факторов. Каждый вклад = оценка фактора от 0 до 100% × вес фактора.",
+    }
 
 
 def _passes_role_stack_priority(primary_score: float, stack_score: float, secondary_score: float) -> bool:
@@ -1945,6 +2004,15 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
         "catalog_profile": details["overlap"][0] if details["overlap"] else None,
         "required_family": family_gate.get("required_family"),
         "candidate_family": family_gate.get("candidate_family"),
+        "breakdown": _score_breakdown(
+            primary_score=primary_score,
+            stack_score=stack_score,
+            secondary_score=secondary_score,
+            grade_score=grade_score,
+            rate_score=rate_score,
+            location_score=location_score,
+            semantic_score=semantic_score,
+        ),
     }
     ranked_hit["_match_sort_key"] = (
         final_score,
@@ -2017,6 +2085,15 @@ def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]
         "catalog_profile": details["overlap"][0] if details["overlap"] else None,
         "required_family": family_gate.get("required_family"),
         "candidate_family": family_gate.get("candidate_family"),
+        "breakdown": _score_breakdown(
+            primary_score=primary_score,
+            stack_score=stack_score,
+            secondary_score=secondary_score,
+            grade_score=grade_score,
+            rate_score=rate_score,
+            location_score=location_score,
+            semantic_score=semantic_score,
+        ),
     }
     ranked_hit["_match_sort_key"] = (final_score, primary_score, stack_score, grade_score, rate_score, location_score, secondary_score, semantic_score)
     return ranked_hit
@@ -2385,6 +2462,7 @@ def list_stored_specialist_matches_for_vacancy(
             "stored_match_score": stored_score,
             "rate_score": stored_rate_score,
             "stack_overlap": [],
+            "breakdown": _stored_score_breakdown(stored_score, rate_score=stored_rate_score),
         }
         out.append(fallback)
     return out
@@ -2465,6 +2543,7 @@ def list_stored_vacancy_matches_for_specialist(
             "stored_match_score": stored_score,
             "rate_score": stored_rate_score,
             "stack_overlap": [],
+            "breakdown": _stored_score_breakdown(stored_score, rate_score=stored_rate_score),
         }
         out.append(fallback)
     return out

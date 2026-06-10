@@ -47,7 +47,7 @@ def get_vacancy_matches_endpoint(vacancy_id: str, limit: int = Query(default=20,
             source_url=hit.get("url"),
             source_display=hit.get("source_display"),
             score=float(hit.get("sim") or 0.0),
-            score_components=MatchScoreComponents(**(hit.get("score_components") or {"semantic_score": 0.0, "secondary_score": 0.0, "grade_score": 0.0, "rate_score": 0.0, "location_score": 0.0, "final_score": float(hit.get("sim") or 0.0), "stack_overlap": []})),
+            score_components=MatchScoreComponents(**(hit.get("score_components") or {"primary_score": 0.0, "stack_score": 0.0, "semantic_score": 0.0, "secondary_score": 0.0, "grade_score": 0.0, "rate_score": 0.0, "location_score": 0.0, "final_score": float(hit.get("sim") or 0.0), "stack_overlap": [], "breakdown": {}})),
         )
         for hit in hits
     ]

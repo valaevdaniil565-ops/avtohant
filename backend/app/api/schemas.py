@@ -96,6 +96,8 @@ class SpecialistDetailResponse(BaseModel):
 
 
 class MatchScoreComponents(BaseModel):
+    primary_score: float = 0.0
+    stack_score: float = 0.0
     semantic_score: float
     secondary_score: float
     grade_score: float
@@ -103,6 +105,7 @@ class MatchScoreComponents(BaseModel):
     location_score: float
     final_score: float
     stack_overlap: list[str] = Field(default_factory=list)
+    breakdown: dict[str, Any] = Field(default_factory=dict)
 
 
 class MatchHit(BaseModel):
