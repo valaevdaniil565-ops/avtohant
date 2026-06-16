@@ -250,12 +250,7 @@ def coerce_person_name(fields: dict[str, Any], raw_unit_text: str, *, role: str 
 
 
 def structured_rate(value: Any) -> int | None:
-    try:
-        if value is None or value == "":
-            return None
-        return int(value)
-    except Exception:
-        return None
+    return _normalize_money_number(str(value)) if value not in (None, "") else None
 
 
 _RATE_CONTEXT_RE = re.compile(
@@ -269,7 +264,13 @@ _NON_RATE_CONTEXT_RE = re.compile(
 
 
 def _normalize_money_number(value: str) -> int | None:
-    digits = re.sub(r"[^\d]", "", str(value or ""))
+    raw = str(value or "").strip()
+    decimal_match = re.match(r"^(\d[\d\s]*)([.,])(\d{1,2})$", raw)
+    if decimal_match:
+        fraction = decimal_match.group(3)
+        if set(fraction) == {"0"}:
+            raw = decimal_match.group(1)
+    digits = re.sub(r"[^\d]", "", raw)
     if not digits:
         return None
     try:

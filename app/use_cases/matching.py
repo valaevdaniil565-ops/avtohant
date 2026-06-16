@@ -1702,7 +1702,7 @@ def _stored_score_breakdown(stored_score: float, *, rate_score: float = 0.0) -> 
         "labels": dict(MATCH_SCORE_LABELS),
         "contributions": contributions,
         "formula": "46% роль + 38% стек + 6% доп. признаки + 5% грейд + 3% ставка + 1% локация + 1% семантика",
-        "calculation": "Итоговый процент = сумма вкладов факторов. Каждый вклад = оценка фактора от 0 до 100% × вес фактора.",
+        "calculation": "Процент не задаёт ИИ вручную: он складывается из проверяемых факторов. Самый большой вклад даёт совпадение роли/направления, затем стек, затем грейд, ставка, формат и семантическая близость текста.",
     }
 
 
@@ -2728,7 +2728,7 @@ def list_recent_matches(
         LEFT JOIN specialists s ON s.id = m.specialist_id
         WHERE COALESCE(m.hr_feedback, '') NOT IN ('approved', 'rejected')
           {scope_filter}
-        ORDER BY m.similarity_score DESC, m.created_at DESC, m.rank ASC
+        ORDER BY m.created_at DESC, m.similarity_score DESC, m.rank ASC
         LIMIT :raw_limit
         """
     )

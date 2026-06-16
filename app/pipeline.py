@@ -248,7 +248,13 @@ def _extract_labeled_value(t: str, labels: tuple[str, ...], *, max_len: int = 12
 
 
 def _normalize_money_number(value: str) -> Optional[int]:
-    digits = re.sub(r"[^\d]", "", value or "")
+    raw = str(value or "").strip()
+    decimal_match = re.match(r"^(\d[\d\s]*)([.,])(\d{1,2})$", raw)
+    if decimal_match:
+        fraction = decimal_match.group(3)
+        if set(fraction) == {"0"}:
+            raw = decimal_match.group(1)
+    digits = re.sub(r"[^\d]", "", raw)
     if not digits:
         return None
     try:
