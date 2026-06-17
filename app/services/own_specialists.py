@@ -809,7 +809,7 @@ async def sync_own_specialists_registry(
                 continue
             specialist["is_available"] = resolve_specialist_is_available(specialist, raw_text)
             identity_key = _build_registry_identity_key(source_url, raw_text, specialist, locator)
-            status = "active"
+            status = "active" if specialist["is_available"] else "hired"
             emb, embedding_warning = _embed_registry_specialist_payload(ollama, specialist)
             if embedding_warning:
                 specialist["embedding_warning"] = embedding_warning
@@ -876,8 +876,9 @@ async def sync_own_specialists_registry(
                 specialist_id=retained_specialist_id,
                 parse_status="failed",
                 last_error=f"{type(e).__name__}: {e}",
-                is_active=bool(retained_specialist_id),
+                is_active=False,
             )
+            _deactivate_unbound_internal_specialist(engine, retained_specialist_id)
             stats["failed"] += 1
 
     stale_keys = set(existing_by_registry_key) - seen_keys

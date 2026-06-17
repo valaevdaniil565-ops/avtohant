@@ -8,6 +8,7 @@ from app.services.own_specialists import (
     _is_registry_specialist_candidate,
     _resolve_registry_specialist_name,
 )
+from app.services.availability import resolve_specialist_is_available
 from app.pipeline import preprocess_for_llm
 
 
@@ -180,3 +181,13 @@ async def test_extract_registry_specialist_payload_falls_back_when_llm_is_down()
     assert warning == "RuntimeError: ollama unavailable"
     assert specialist["role"] == "Java"
     assert "Java" in specialist["stack"]
+
+
+def test_unavailable_own_bench_row_is_not_available_for_matching():
+    raw_text = (
+        "\u0418\u043c\u044f: \u0410\u043d\u0430\u0441\u0442\u0430\u0441\u0438\u044f \u041f.\n"
+        "\u0420\u043e\u043b\u044c: QA Engineer\n"
+        "\u0421\u0442\u0430\u0442\u0443\u0441: \u043d\u0430 \u043f\u0440\u043e\u0435\u043a\u0442\u0435"
+    )
+
+    assert not resolve_specialist_is_available({"is_available": True}, raw_text)
