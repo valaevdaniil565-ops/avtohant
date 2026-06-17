@@ -13,6 +13,22 @@ MATCH_THRESHOLD = 0.55
 OWN_BENCH_MATCH_THRESHOLD = 0.45
 
 
+def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
+    return f"""
+          {vacancy_alias}.status='active'
+          AND ({vacancy_alias}.expires_at IS NULL OR {vacancy_alias}.expires_at > NOW())
+          AND (
+            SELECT COUNT(*)
+            FROM generate_series(
+              (COALESCE({vacancy_alias}.created_at, {vacancy_alias}.updated_at, NOW()) AT TIME ZONE 'Europe/Moscow')::date + INTERVAL '1 day',
+              (NOW() AT TIME ZONE 'Europe/Moscow')::date,
+              INTERVAL '1 day'
+            ) AS business_day(day_value)
+            WHERE EXTRACT(ISODOW FROM business_day.day_value) BETWEEN 1 AND 5
+          ) <= 10
+    """
+
+
 def _own_bench_specialist_condition_sql(*, include_own_url: bool = True, specialist_alias: str = "s") -> str:
     registry_url_filter = "AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)" if include_own_url else ""
     return f"""
@@ -1681,6 +1697,13 @@ def _score_breakdown(**scores: float) -> dict[str, Any]:
         key: round(MATCH_SCORE_WEIGHTS[key] * _bounded_score(scores.get(key)), 4)
         for key in MATCH_SCORE_WEIGHTS
     }
+    return {
+        "weights": dict(MATCH_SCORE_WEIGHTS),
+        "labels": dict(MATCH_SCORE_LABELS),
+        "contributions": contributions,
+        "formula": "46% роль + 38% стек + 6% доп. признаки + 5% грейд + 3% ставка + 1% локация + 1% семантика",
+        "calculation": "Процент складывается из проверяемых факторов: роль, стек, дополнительные признаки, грейд, ставка, формат и семантическая близость текста.",
+    }
 
 
 def _stored_score_breakdown(stored_score: float, *, rate_score: float = 0.0) -> dict[str, Any]:
@@ -1901,8 +1924,7 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
                 LIMIT 1
               ) AS source_meta
             FROM vacancies v
-            WHERE v.status='active'
-              AND (v.expires_at IS NULL OR v.expires_at > NOW())
+            WHERE {_active_vacancy_filter_sql("v")}
               AND v.embedding IS NOT NULL
             ORDER BY v.embedding <=> CAST(:q AS vector)
             LIMIT :limit
@@ -1938,8 +1960,7 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
             LIMIT 1
           ) AS source_meta
         FROM vacancies v
-        WHERE v.status='active'
-          AND (v.expires_at IS NULL OR v.expires_at > NOW())
+        WHERE {_active_vacancy_filter_sql("v")}
           AND (
             LOWER(v.role) LIKE LOWER(:q)
             OR LOWER(COALESCE(v.description,'')) LIKE LOWER(:q)
@@ -2272,8 +2293,7 @@ def find_active_vacancy_for_manual_text(engine, text_value: str, *, candidate_li
             LIMIT 1
           ) AS source_meta
         FROM vacancies v
-        WHERE v.status='active'
-          AND (v.expires_at IS NULL OR v.expires_at > NOW())
+        WHERE {_active_vacancy_filter_sql("v")}
         ORDER BY v.updated_at DESC
         LIMIT :candidate_limit
         """
@@ -2507,8 +2527,7 @@ def list_stored_vacancy_matches_for_specialist(
         FROM matches m
         JOIN vacancies v ON v.id = m.vacancy_id
         WHERE m.specialist_id = CAST(:specialist_id AS uuid)
-          AND v.status='active'
-          AND (v.expires_at IS NULL OR v.expires_at > NOW())
+          AND {_active_vacancy_filter_sql("v")}
         ORDER BY m.rank ASC, m.similarity_score DESC, m.created_at DESC
         LIMIT :limit
         """
@@ -2727,6 +2746,9 @@ def list_recent_matches(
         LEFT JOIN vacancies v ON v.id = m.vacancy_id
         LEFT JOIN specialists s ON s.id = m.specialist_id
         WHERE COALESCE(m.hr_feedback, '') NOT IN ('approved', 'rejected')
+          AND {_active_vacancy_filter_sql("v")}
+          AND s.status='active'
+          AND (s.expires_at IS NULL OR s.expires_at > NOW())
           {scope_filter}
         ORDER BY m.created_at DESC, m.similarity_score DESC, m.rank ASC
         LIMIT :raw_limit
@@ -2862,7 +2884,7 @@ def list_active_specialists_for_matching(
 
 def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
     sql = text(
-        """
+        f"""
         SELECT
           v.id, v.role, v.stack::text AS stack, v.grade, v.rate_min, v.rate_max, v.currency, v.location, v.description, v.original_text,
           0.0 AS sim,
@@ -2888,8 +2910,7 @@ def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
             LIMIT 1
           ) AS source_meta
         FROM vacancies v
-        WHERE v.status='active'
-          AND (v.expires_at IS NULL OR v.expires_at > NOW())
+        WHERE {_active_vacancy_filter_sql("v")}
         ORDER BY v.updated_at DESC
         """
     )

@@ -498,8 +498,9 @@ def _entity_select(table: str, *, include_company: bool = False, include_interna
 def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
     query = text(
         _entity_select("vacancies", include_company=True)
-        + """
+        + f"""
         WHERE e.status <> 'hidden'
+          AND {matching_use_cases._active_vacancy_filter_sql("e")}
         ORDER BY e.updated_at DESC
         LIMIT :limit OFFSET :offset
         """
@@ -513,8 +514,9 @@ def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str
 def count_vacancies(engine) -> int:
     query = text(
         _entity_select("vacancies", include_company=True)
-        + """
+        + f"""
         WHERE e.status <> 'hidden'
+          AND {matching_use_cases._active_vacancy_filter_sql("e")}
         ORDER BY e.updated_at DESC
         """
     )

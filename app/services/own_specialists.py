@@ -298,6 +298,51 @@ def _is_registry_specialist_candidate(raw_text: str, payload: dict[str, Any]) ->
     return _has_registry_name_or_contact(text_value, payload) and _has_registry_profile(payload)
 
 
+_HIDDEN_REGISTRY_ROW_RE = re.compile(
+    r"(?i)\b(hidden|hide|archived?|archive|inactive|disabled|deleted|remove|skip|do\s*not\s*use)\b|"
+    r"(?:скрыт|скрыто|скрытый|архив|архивн|не\s*брать|не\s*использовать|убрать|удален|удалён|неактив)"
+)
+_HIDDEN_REGISTRY_ROW_MARKERS = (
+    "hidden",
+    "hide",
+    "archived",
+    "archive",
+    "inactive",
+    "disabled",
+    "deleted",
+    "remove",
+    "skip",
+    "do not use",
+    "скрыт",
+    "скрыто",
+    "скрытый",
+    "архив",
+    "архивн",
+    "не брать",
+    "не использовать",
+    "убрать",
+    "удален",
+    "удалён",
+    "неактив",
+)
+
+
+def _is_registry_row_hidden(raw_text: str, payload: dict[str, Any] | None = None) -> bool:
+    payload = payload or {}
+    values = [raw_text]
+    for key in ("status", "availability", "comment", "comments", "note", "notes"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            values.extend(str(item or "") for item in value)
+        else:
+            values.append(str(value or ""))
+    text_value = "\n".join(values)
+    if not text_value.strip():
+        return False
+    normalized = re.sub(r"\s+", " ", text_value.casefold())
+    return bool(_HIDDEN_REGISTRY_ROW_RE.search(text_value)) or any(marker in normalized for marker in _HIDDEN_REGISTRY_ROW_MARKERS)
+
+
 def _resolve_registry_specialist_name(raw_text: str, payload: dict[str, Any]) -> str:
     from_text = _extract_registry_specialist_name(raw_text)
     if from_text != "-":
@@ -699,11 +744,50 @@ async def sync_own_specialists_registry(
         stats["rows"] += 1
 
         try:
+            if _is_registry_row_hidden(raw_text):
+                previous_binding = existing_by_registry_key.get(registry_key)
+                retained_specialist_id = previous_binding.specialist_id if previous_binding else None
+                _upsert_registry_row(
+                    engine,
+                    registry_key=registry_key,
+                    identity_key=None,
+                    source_url=source_url,
+                    locator=locator,
+                    raw_text=raw_text,
+                    parsed_payload=None,
+                    specialist_id=retained_specialist_id,
+                    parse_status="ignored",
+                    last_error="hidden_registry_row",
+                    is_active=False,
+                )
+                _deactivate_unbound_internal_specialist(engine, retained_specialist_id)
+                stats["ignored"] += 1
+                continue
+
             normalized = normalize_short_bench_line(raw_text)
             pre = preprocess_for_llm(normalized, kind="BENCH")
             specialist, parse_warning = await _extract_registry_specialist_payload(ollama, pre, raw_text)
             if parse_warning:
                 specialist["parse_warning"] = parse_warning
+            if _is_registry_row_hidden(raw_text, specialist):
+                previous_binding = existing_by_registry_key.get(registry_key)
+                retained_specialist_id = previous_binding.specialist_id if previous_binding else None
+                _upsert_registry_row(
+                    engine,
+                    registry_key=registry_key,
+                    identity_key=None,
+                    source_url=source_url,
+                    locator=locator,
+                    raw_text=raw_text,
+                    parsed_payload=specialist,
+                    specialist_id=retained_specialist_id,
+                    parse_status="ignored",
+                    last_error="hidden_registry_row",
+                    is_active=False,
+                )
+                _deactivate_unbound_internal_specialist(engine, retained_specialist_id)
+                stats["ignored"] += 1
+                continue
             if not _is_registry_specialist_candidate(raw_text, specialist):
                 previous_binding = existing_by_registry_key.get(registry_key)
                 retained_specialist_id = previous_binding.specialist_id if previous_binding else None
@@ -718,8 +802,9 @@ async def sync_own_specialists_registry(
                     specialist_id=retained_specialist_id,
                     parse_status="ignored",
                     last_error="not_a_grounded_specialist_row",
-                    is_active=bool(retained_specialist_id),
+                    is_active=False,
                 )
+                _deactivate_unbound_internal_specialist(engine, retained_specialist_id)
                 stats["ignored"] += 1
                 continue
             specialist["is_available"] = resolve_specialist_is_available(specialist, raw_text)

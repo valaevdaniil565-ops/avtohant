@@ -181,13 +181,15 @@ def xlsx_bytes_to_items(data: bytes, source_url: str, *, max_items: int = 200) -
 
 
 def xlsx_bytes_to_items_with_summary(data: bytes, source_url: str, *, max_items: int = 200) -> tuple[list[NormalizedItem], dict[str, object]]:
-    wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    wb = load_workbook(io.BytesIO(data), read_only=False, data_only=True)
     items: list[NormalizedItem] = []
     sheet_summaries: list[dict[str, object]] = []
     for ws in wb.worksheets:
         rows: list[list[str]] = []
-        for r in ws.iter_rows(values_only=True):
-            rows.append([_cell_to_str(c) for c in r])
+        for row_idx in range(1, ws.max_row + 1):
+            if bool(ws.row_dimensions[row_idx].hidden):
+                continue
+            rows.append([_cell_to_str(ws.cell(row=row_idx, column=col_idx).value) for col_idx in range(1, ws.max_column + 1)])
         ws_items, sheet_summary = normalize_table_rows_with_summary(
             rows,
             source_url,
