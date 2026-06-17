@@ -304,8 +304,7 @@ def test_rank_vacancies_uses_budget_direction():
 
     ranked = _rank_vacancy_hits(bench, hits)
 
-    assert [h["id"] for h in ranked] == ["budget-fit", "budget-low"]
-    assert ranked[0]["sim"] > ranked[1]["sim"]
+    assert [h["id"] for h in ranked] == ["budget-fit"]
 
 
 def test_own_bench_block_uses_source_marker():

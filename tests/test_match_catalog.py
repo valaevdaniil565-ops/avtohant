@@ -7,6 +7,7 @@ from app.use_cases.matching import (
     _stack_match_details,
     build_manual_query_entity,
     rank_specialist_hit,
+    rank_vacancy_hit,
 )
 
 
@@ -125,6 +126,51 @@ def test_incompatible_work_format_rejects_match():
             "location": "Москва",
             "description": "Только офис",
             "sim": 0.9,
+        },
+    )
+    assert ranked is None
+
+
+def test_specialist_rate_above_vacancy_budget_rejects_match():
+    ranked = rank_specialist_hit(
+        {
+            "role": "QA Engineer",
+            "stack": ["Manual", "SQL", "API"],
+            "grade": "Middle",
+            "rate_min": 1200,
+            "rate_max": 1200,
+        },
+        {
+            "id": "spec-expensive",
+            "role": "QA Engineer",
+            "stack": ["Manual", "SQL", "API"],
+            "grade": "Middle",
+            "rate_min": 1350,
+            "rate_max": 1350,
+            "sim": 0.95,
+        },
+    )
+    assert ranked is None
+
+
+def test_reverse_match_rejects_vacancy_below_specialist_rate():
+    ranked = rank_vacancy_hit(
+        {
+            "id": "spec-expensive",
+            "role": "QA Engineer",
+            "stack": ["Manual", "SQL", "API"],
+            "grade": "Middle",
+            "rate_min": 1350,
+            "rate_max": 1350,
+        },
+        {
+            "id": "vac-low-budget",
+            "role": "QA Engineer",
+            "stack": ["Manual", "SQL", "API"],
+            "grade": "Middle",
+            "rate_min": 1200,
+            "rate_max": 1200,
+            "sim": 0.95,
         },
     )
     assert ranked is None

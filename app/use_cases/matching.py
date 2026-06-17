@@ -1490,6 +1490,14 @@ def _budget_alignment_score(budget: Optional[float], ask: Optional[float]) -> fl
     return 0.0
 
 
+def _rate_fits_budget(vacancy: Any, specialist: Any) -> bool:
+    budget = _rate_anchor(vacancy)
+    ask = _rate_anchor(specialist)
+    if not budget or not ask:
+        return True
+    return ask <= budget
+
+
 def _ascending_rate_tiebreak(value: Any) -> float:
     rate = _rate_anchor(value)
     return float("-inf") if not rate else -rate
@@ -1899,7 +1907,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
 def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, limit: int, *, vector_dim: int = 768, vector_str_fn=None) -> list[dict[str, Any]]:
     if query_emb and len(query_emb) == vector_dim and vector_str_fn is not None:
         sql = text(
-            """
+            f"""
             SELECT
               v.id, v.role, v.stack::text AS stack, v.grade, v.rate_min, v.rate_max, v.currency, v.location, v.description, v.original_text,
               GREATEST(0.0, LEAST(1.0, 1 - (v.embedding <=> CAST(:q AS vector)))) AS sim,
@@ -1998,6 +2006,8 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
     grade_score = _grade_match_score(_coerce_match_entity(vacancy).get("grade"), hit.get("grade"))
     if grade_score <= 0.0:
         return None
+    if not _rate_fits_budget(vacancy, hit):
+        return None
     rate_score = _budget_alignment_score(_rate_anchor(vacancy), _rate_anchor(hit))
     location_score = _location_match_score(_coerce_match_entity(vacancy).get("location"), hit.get("location"))
     final_score = _final_business_score(
@@ -2078,6 +2088,8 @@ def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]
         return None
     grade_score = _grade_match_score(_coerce_match_entity(bench).get("grade"), hit.get("grade"))
     if grade_score <= 0.0:
+        return None
+    if not _rate_fits_budget(hit, bench):
         return None
     rate_score = _budget_alignment_score(_rate_anchor(hit), _rate_anchor(bench))
     location_score = _location_match_score(_coerce_match_entity(bench).get("location"), hit.get("location"))
@@ -2267,7 +2279,7 @@ def find_active_vacancy_for_manual_text(engine, text_value: str, *, candidate_li
     if not query_text:
         return None
     sql = text(
-        """
+        f"""
         SELECT
           v.id, v.role, v.stack::text AS stack, v.grade, v.rate_min, v.rate_max, v.currency, v.location, v.description, v.original_text,
           0.0 AS sim,
@@ -2474,17 +2486,6 @@ def list_stored_specialist_matches_for_vacancy(
             ranked["stored_match_rank"] = row.get("rank")
             out.append(ranked)
             continue
-        fallback = dict(hit)
-        fallback["sim"] = stored_score
-        fallback["stored_match_rank"] = row.get("rank")
-        fallback["score_components"] = {
-            "final_score": stored_score,
-            "stored_match_score": stored_score,
-            "rate_score": stored_rate_score,
-            "stack_overlap": [],
-            "breakdown": _stored_score_breakdown(stored_score, rate_score=stored_rate_score),
-        }
-        out.append(fallback)
     return out
 
 
@@ -2554,17 +2555,6 @@ def list_stored_vacancy_matches_for_specialist(
             ranked["stored_match_rank"] = row.get("rank")
             out.append(ranked)
             continue
-        fallback = dict(hit)
-        fallback["sim"] = stored_score
-        fallback["stored_match_rank"] = row.get("rank")
-        fallback["score_components"] = {
-            "final_score": stored_score,
-            "stored_match_score": stored_score,
-            "rate_score": stored_rate_score,
-            "stack_overlap": [],
-            "breakdown": _stored_score_breakdown(stored_score, rate_score=stored_rate_score),
-        }
-        out.append(fallback)
     return out
 
 
@@ -2821,6 +2811,8 @@ def list_recent_matches(
             components["stored_match_score"] = float(item.get("similarity_score") or 0.0)
             hydrated["score_components"] = components
             hydrated["stack_overlap"] = components.get("stack_overlap") or []
+        else:
+            continue
         filtered.append(_sanitize_match_payload(hydrated))
         if len(filtered) >= limit:
             break

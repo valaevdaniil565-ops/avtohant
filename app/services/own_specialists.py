@@ -881,7 +881,15 @@ async def sync_own_specialists_registry(
             stats["failed"] += 1
 
     stale_keys = set(existing_by_registry_key) - seen_keys
-    stats["retained_missing"] = len(stale_keys)
+    stats["retained_missing"] = 0
+    for registry_key in stale_keys:
+        binding = existing_by_registry_key.get(registry_key)
+        _deactivate_registry_row(
+            engine,
+            registry_key,
+            binding.specialist_id if binding else None,
+        )
+        stats["deactivated"] += 1
 
     with engine.begin() as c:
         active_rows = c.execute(
