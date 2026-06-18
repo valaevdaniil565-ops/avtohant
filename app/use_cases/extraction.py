@@ -352,6 +352,16 @@ _CLOSED_VACANCY_RE = re.compile(
     r"(?i)(\bclosed\b|\bfilled\b|\bon\s+hold\b|закрыт|стоп|неактуаль|архив|пропал[аио]?\s+потребност)"
 )
 
+_STRIKETHROUGH_RE = re.compile(r"(?is)(<s>|</s>|<strike>|</strike>|<del>|</del>|~~.+?~~)")
+_VACANCY_SIGNAL_RE = re.compile(
+    r"(?i)\b("
+    r"vacancy|role|position|requirements?|responsibilities|budget|rate|salary|"
+    r"developer|engineer|architect|analyst|designer|manager|devops|qa|backend|frontend|fullstack|"
+    r"ваканс|роль|позици|требован|обязан|задач|ставк|бюджет|"
+    r"разработ|инженер|архитект|аналит|дизайн|менедж|тестиров"
+    r")\b"
+)
+
 
 def coerce_bool(value: Any) -> bool:
     if isinstance(value, bool):
@@ -378,7 +388,20 @@ def detect_vacancy_closed(fields: dict[str, Any], raw_unit_text: str) -> tuple[b
     )
     if _CLOSED_VACANCY_RE.search(haystack):
         return True, "stop_word"
+    if _STRIKETHROUGH_RE.search(str(raw_unit_text or "")) and _VACANCY_SIGNAL_RE.search(haystack):
+        return True, "invalid_vacancy:strikethrough"
     return False, None
+
+
+def has_vacancy_signal(fields: dict[str, Any], raw_unit_text: str, *, role: str | None = None, stack: list[str] | None = None) -> bool:
+    values = (
+        raw_unit_text,
+        fields.get("requirements_text"),
+        fields.get("responsibilities_text"),
+        fields.get("description"),
+    )
+    haystack = "\n".join(str(value or "") for value in values)
+    return bool(_VACANCY_SIGNAL_RE.search(haystack))
 
 
 def structured_description(fields: dict[str, Any], raw_unit_text: str) -> str:
@@ -434,6 +457,10 @@ def build_structured_vacancy_item(fields: dict[str, Any], raw_unit_text: str) ->
     rate_min, rate_max, currency = coerce_vacancy_rate(fields, raw_unit_text)
     detected_closed, detected_close_reason = detect_vacancy_closed(fields, raw_unit_text)
     is_closed = coerce_bool(fields.get("is_closed")) or detected_closed
+    close_reason = fields.get("close_reason") or detected_close_reason
+    if not has_vacancy_signal(fields, raw_unit_text, role=role, stack=stack):
+        is_closed = True
+        close_reason = close_reason or "invalid_vacancy:no_vacancy_signal"
     return {
         "role": role,
         "stack": stack,
@@ -460,7 +487,7 @@ def build_structured_vacancy_item(fields: dict[str, Any], raw_unit_text: str) ->
         "contacts": [],
         "source_urls": [],
         "is_closed": is_closed,
-        "close_reason": fields.get("close_reason") or detected_close_reason,
+        "close_reason": close_reason,
         "description": description,
     }
 

@@ -94,6 +94,26 @@ def test_build_structured_vacancy_item_does_not_parse_need_number_as_rate():
     assert "ClickHouse" in item["stack"]
 
 
+def test_build_structured_vacancy_item_closes_message_without_vacancy_signal():
+    item = _build_structured_vacancy_item(
+        {"role": "QA Engineer", "stack": ["Manual"], "description": ""},
+        "\u043d\u0435\u0442 \u0438\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u0438 \u0432 \u043f\u043e\u0441\u0442\u0435",
+    )
+
+    assert item["is_closed"] is True
+    assert item["close_reason"] == "invalid_vacancy:no_vacancy_signal"
+
+
+def test_build_structured_vacancy_item_closes_struck_vacancy_text():
+    item = _build_structured_vacancy_item(
+        {"role": "QA Engineer", "stack": ["Manual"], "description": ""},
+        "~~Vacancy: QA Engineer, requirements: Manual testing~~",
+    )
+
+    assert item["is_closed"] is True
+    assert item["close_reason"] == "invalid_vacancy:strikethrough"
+
+
 def test_build_structured_specialist_item_uses_stack_when_role_is_url_and_extracts_name():
     fields = {
         "role": "https://docs.google.com/spreadsheets/d/example/edit?gid=0#gid=0",
