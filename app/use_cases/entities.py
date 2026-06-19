@@ -559,12 +559,11 @@ def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
 
 def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: str = "all") -> list[dict[str, Any]]:
     scope_sql = ""
-    status_sql = "WHERE e.status <> 'hidden'"
+    status_sql = "WHERE e.status = 'active'"
     own_url = _resolve_own_bench_url(engine)
     own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="e")
     if bench_scope == "own":
         scope_sql = f"AND {own_condition}"
-        status_sql = "WHERE TRUE"
     elif bench_scope == "partner":
         scope_sql = f"AND NOT {own_condition}"
     query = text(
@@ -587,12 +586,11 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
 
 def count_specialists(engine, *, bench_scope: str = "all") -> int:
     scope_sql = ""
-    status_sql = "WHERE status <> 'hidden'"
+    status_sql = "WHERE status = 'active'"
     own_url = _resolve_own_bench_url(engine)
     own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="specialists")
     if bench_scope == "own":
         scope_sql = f"AND {own_condition}"
-        status_sql = "WHERE TRUE"
     elif bench_scope == "partner":
         scope_sql = f"AND NOT {own_condition}"
     query = text(
