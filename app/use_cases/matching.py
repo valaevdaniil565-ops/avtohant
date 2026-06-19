@@ -12,11 +12,32 @@ from app.services.match_catalog import detect_primary_catalog_profile
 MATCH_THRESHOLD = 0.55
 OWN_BENCH_MATCH_THRESHOLD = 0.45
 
+_VACANCY_NOISE_SQL_MARKERS = (
+    "\u0432\u0438\u0434\u043e\u0441\u0438\u043a\u043e\u0432 \u043d\u0435\u0442",
+    "\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0430\u043a\u0446\u0438\u044e",
+    "\u0437\u0430\u0431\u044b\u043b \u0441\u043f\u0440\u043e\u0441\u0438\u0442\u044c",
+    "\u0438\u043b\u0438 \u0442\u0430\u043a \u043b\u0443\u0447\u0448\u0435",
+    "\u0430 \u0432\u044b \u0432\u043e\u043e\u0431\u0449\u0435 \u0437\u0430\u043c\u0435\u0442\u0438\u043b\u0438",
+)
+
+
+def _vacancy_noise_filter_sql(vacancy_alias: str = "v") -> str:
+    haystack = (
+        f"LOWER(CONCAT_WS(' ', "
+        f"COALESCE({vacancy_alias}.role, ''), "
+        f"COALESCE({vacancy_alias}.description, ''), "
+        f"COALESCE({vacancy_alias}.original_text, '')"
+        f"))"
+    )
+    conditions = " OR ".join(f"{haystack} LIKE '%{marker}%'" for marker in _VACANCY_NOISE_SQL_MARKERS)
+    return f"NOT ({conditions})" if conditions else "TRUE"
+
 
 def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
     return f"""
           {vacancy_alias}.status='active'
           AND ({vacancy_alias}.expires_at IS NULL OR {vacancy_alias}.expires_at > NOW())
+          AND {_vacancy_noise_filter_sql(vacancy_alias)}
           AND (
             SELECT COUNT(*)
             FROM generate_series(
@@ -30,14 +51,12 @@ def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
 
 
 def _own_bench_specialist_condition_sql(*, include_own_url: bool = True, specialist_alias: str = "s") -> str:
-    registry_url_filter = "AND (:own_url = '' OR COALESCE(reg.source_url, '') = :own_url)" if include_own_url else ""
     return f"""
           (
             EXISTS(
               SELECT 1 FROM own_specialists_registry reg
               WHERE reg.specialist_id = {specialist_alias}.id
                 AND reg.is_active = TRUE
-                {registry_url_filter}
             )
           )
     """

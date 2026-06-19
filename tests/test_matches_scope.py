@@ -16,6 +16,23 @@ def test_own_bench_match_threshold_is_lower_than_partner_threshold():
     assert not matching_use_cases.passes_match_threshold(partner_hit)
 
 
+def test_own_bench_condition_uses_active_registry_without_url_filter():
+    condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="s")
+
+    assert "own_specialists_registry" in condition
+    assert "reg.is_active = TRUE" in condition
+    assert "own_url" not in condition
+    assert "source_url" not in condition
+
+
+def test_active_vacancy_filter_excludes_obvious_chat_noise():
+    condition = matching_use_cases._active_vacancy_filter_sql("v")
+
+    assert "v.status='active'" in condition
+    assert "\u0432\u0438\u0434\u043e\u0441\u0438\u043a\u043e\u0432 \u043d\u0435\u0442" in condition
+    assert "\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0430\u043a\u0446\u0438\u044e" in condition
+
+
 def test_rank_specialist_hits_marks_source_based_own_bench():
     ranked, has_own = matching_use_cases.rank_specialist_hits(
         {"role": "Python Developer", "stack": ["Python"], "grade": "Middle"},

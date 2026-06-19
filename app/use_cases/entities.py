@@ -311,6 +311,11 @@ _NOISE_VACANCY_MARKERS = [
     "\u0440\u0435\u0437\u044e\u043c\u0435 \u043d\u0435 \u043d\u0443\u0436\u043d\u043e",
     "\u0436\u0434\u0443 \u043a\u0430\u043d\u0434\u0438\u0434\u0430\u0442\u043e\u0432",
     "\u0440\u0435\u0437\u044e\u043c\u0435 \u0432\u043e\u0437\u044c\u043c\u0443",
+    "\u0432\u0438\u0434\u043e\u0441\u0438\u043a\u043e\u0432 \u043d\u0435\u0442",
+    "\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0430\u043a\u0446\u0438\u044e",
+    "\u0437\u0430\u0431\u044b\u043b \u0441\u043f\u0440\u043e\u0441\u0438\u0442\u044c",
+    "\u0438\u043b\u0438 \u0442\u0430\u043a \u043b\u0443\u0447\u0448\u0435",
+    "\u0430 \u0432\u044b \u0432\u043e\u043e\u0431\u0449\u0435 \u0437\u0430\u043c\u0435\u0442\u0438\u043b\u0438",
 ]
 
 _NOISE_VACANCY_TITLES = {
@@ -541,16 +546,18 @@ def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
 
 def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: str = "all") -> list[dict[str, Any]]:
     scope_sql = ""
+    status_sql = "WHERE e.status <> 'hidden'"
     own_url = _resolve_own_bench_url(engine)
     own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="e")
     if bench_scope == "own":
         scope_sql = f"AND {own_condition}"
+        status_sql = "WHERE TRUE"
     elif bench_scope == "partner":
         scope_sql = f"AND NOT {own_condition}"
     query = text(
         _entity_select("specialists", include_internal=True)
-        + """
-        WHERE e.status <> 'hidden'
+        + f"""
+        {status_sql}
         """
         + f"""
         {scope_sql}
@@ -567,17 +574,21 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
 
 def count_specialists(engine, *, bench_scope: str = "all") -> int:
     scope_sql = ""
+    status_sql = "WHERE status <> 'hidden'"
     own_url = _resolve_own_bench_url(engine)
     own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="specialists")
     if bench_scope == "own":
         scope_sql = f"AND {own_condition}"
+        status_sql = "WHERE TRUE"
     elif bench_scope == "partner":
         scope_sql = f"AND NOT {own_condition}"
     query = text(
         """
         SELECT COUNT(*)
         FROM specialists
-        WHERE status <> 'hidden'
+        """
+        + f"""
+        {status_sql}
         """
         + f"""
         {scope_sql}
