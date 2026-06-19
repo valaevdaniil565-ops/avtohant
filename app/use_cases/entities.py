@@ -283,6 +283,18 @@ def _normalize_specialist_role_for_display(item: dict[str, Any]) -> dict[str, An
     }
 
 
+def _normalize_vacancy_role_for_display(item: dict[str, Any]) -> dict[str, Any] | None:
+    canonical_role = _clean_text(item.get("canonical_role"))
+    normalized_role = _normalize_noise_text(canonical_role)
+    if item.get("role_mapped") and canonical_role and normalized_role not in _INVALID_SPECIALIST_ROLE_VALUES:
+        return {
+            **item,
+            "role": canonical_role,
+            "canonical_role": canonical_role,
+        }
+    return None
+
+
 def _looks_like_noise_vacancy(row: dict[str, Any]) -> bool:
     text_value = _normalize_noise_text(
         " ".join(
@@ -560,7 +572,8 @@ def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "vacancy", "limit": limit, "offset": offset}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return [item for item in items if not _looks_like_noise_vacancy(item)]
+    normalized_items = [_normalize_vacancy_role_for_display(item) for item in items if not _looks_like_noise_vacancy(item)]
+    return [item for item in normalized_items if item is not None]
 
 
 def count_vacancies(engine) -> int:
@@ -575,7 +588,8 @@ def count_vacancies(engine) -> int:
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "vacancy"}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return len([item for item in items if not _looks_like_noise_vacancy(item)])
+    normalized_items = [_normalize_vacancy_role_for_display(item) for item in items if not _looks_like_noise_vacancy(item)]
+    return len([item for item in normalized_items if item is not None])
 
 
 def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:

@@ -10,10 +10,11 @@ from typing import Any, Optional
 
 from sqlalchemy import create_engine, text
 
+from app.services.role_catalog import load_role_dictionary, map_role
+
 log = logging.getLogger(__name__)
 
 VECTOR_DIM = 768
-
 
 def generate_synthetic_id(role: str, stack: list[str], grade: Optional[str], rate_hint: Optional[int]) -> str:
     role_n = (role or "").strip().lower()
@@ -92,6 +93,21 @@ class Repo:
         status: str,
         expires_days: int = 30,
     ) -> str:
+        data = dict(data or {})
+        stack = data.get("stack") or []
+        role_mapping = map_role(
+            load_role_dictionary(self.engine),
+            role=data.get("role"),
+            description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
+            stack=stack,
+        )
+        if role_mapping.get("role_mapped") and role_mapping.get("canonical_role"):
+            data["role"] = role_mapping["canonical_role"]
+        else:
+            data["role"] = "Unknown"
+            data["close_reason"] = data.get("close_reason") or "invalid_vacancy:role_not_in_dictionary"
+            status = "hidden"
+
         role = data.get("role") or "Unknown"
         stack = data.get("stack") or []
         grade = data.get("grade")

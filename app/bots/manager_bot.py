@@ -56,6 +56,7 @@ from app.integrations.mcp_source_fetcher.normalizers import (
 )
 from app.integrations.mcp_source_fetcher.schemas import NormalizedItem
 from app.services.availability import resolve_specialist_is_available
+from app.services.role_catalog import load_role_dictionary, map_role
 from app.services.app_settings import (
     OWN_BENCH_SOURCE_URL_KEY,
     OWN_BENCH_SYNC_LAST_ERROR_KEY,
@@ -952,6 +953,19 @@ def _vector_str(v: list[float]) -> str:
 def upsert_vacancy(engine, data: dict, original_text: str, embedding: Optional[list[float]], status: str) -> str:
     stack = _sanitize_stack_values(data.get("stack")) or _sanitize_stack_values(data.get("role"))
     role = _coerce_entity_role(data.get("role"), stack=stack, raw_unit_text=original_text, kind="VACANCY")
+    role_mapping = map_role(
+        load_role_dictionary(engine),
+        role=role,
+        description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
+        stack=stack,
+    )
+    if role_mapping.get("role_mapped") and role_mapping.get("canonical_role"):
+        role = str(role_mapping["canonical_role"]).strip()
+        data = {**data, "role": role}
+    else:
+        role = "Unknown"
+        data = {**data, "role": role, "close_reason": data.get("close_reason") or "invalid_vacancy:role_not_in_dictionary"}
+        status = "hidden"
     stack = stack or ([role] if role != "Unknown" else [])
     grade = _truncate_text(data.get("grade"), 50)
 
