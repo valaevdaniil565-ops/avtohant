@@ -18,6 +18,8 @@ from app.llm.pre_classifier import normalize_short_bench_line
 from app.llm.prompts import SPECIALIST_EXTRACTION_PROMPT_V2
 from app.pipeline import build_fallback_specialist_item, preprocess_for_llm
 from app.services.availability import resolve_specialist_is_available
+from app.services.link_extraction import extract_external_urls
+from app.services.role_catalog import load_role_dictionary, map_role
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +141,109 @@ def _normalize_identity_contact(value: Any) -> str:
 _URL_RE = re.compile(r"https?://[^\s,;]+", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b")
 _HANDLE_RE = re.compile(r"(?<!\w)@[a-zA-Z0-9_]{4,}")
+_RESUME_ROLE_LABEL_RE = re.compile(
+    r"(?im)^(?:основной\s+стек|стек|stack|роль|role|специализация|profile)\s*[:\-]\s*(.+?)\s*$"
+)
+
+
+def _extract_registry_resume_url(metadata: dict[str, Any], raw_text: str, payload: dict[str, Any] | None = None) -> str:
+    views = [
+        payload or {},
+        metadata or {},
+        (metadata or {}).get("structured_fields") or {},
+        (metadata or {}).get("row_map") or {},
+        (metadata or {}).get("external_metadata") or {},
+    ]
+    keys = (
+        "resume_url",
+        "cv_url",
+        "resume",
+        "cv",
+        "portfolio_url",
+        "source_urls",
+    )
+    for view in views:
+        if not isinstance(view, dict):
+            continue
+        for key in keys:
+            value = view.get(key)
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                urls = [url for url in extract_external_urls(str(item or "")) if "t.me/" not in url.lower()]
+                if urls:
+                    return urls[0]
+
+    urls = [url for url in extract_external_urls(raw_text) if "t.me/" not in url.lower()]
+    return urls[0] if urls else ""
+
+
+async def _load_registry_resume_text(
+    source_fetcher: MCPSourceFetcherClient,
+    resume_url: str,
+    cache: dict[str, str],
+) -> str:
+    normalized_url = str(resume_url or "").strip()
+    if not normalized_url:
+        return ""
+    if normalized_url in cache:
+        return cache[normalized_url]
+    try:
+        result = await asyncio.to_thread(source_fetcher.fetch_url, normalized_url)
+    except Exception:
+        cache[normalized_url] = ""
+        return ""
+    if not result.ok:
+        cache[normalized_url] = ""
+        return ""
+    parts = [str(item.text or "").strip() for item in result.items if str(item.text or "").strip()]
+    cache[normalized_url] = "\n\n".join(parts[:8]).strip()
+    return cache[normalized_url]
+
+
+def _compose_registry_resume_text(raw_text: str, resume_text: str, resume_url: str) -> str:
+    if not resume_text.strip():
+        return raw_text
+    return (
+        f"{raw_text.strip()}\n\n---\n"
+        f"External source kind: resume\n"
+        f"External source URL: {resume_url}\n\n"
+        f"{resume_text.strip()}"
+    ).strip()
+
+
+def _extract_role_hint_from_resume_text(resume_text: str) -> str:
+    for match in _RESUME_ROLE_LABEL_RE.finditer(resume_text or ""):
+        candidate = re.sub(r"\s+", " ", str(match.group(1) or "").strip(" .;,-"))
+        if candidate and len(candidate) <= 160:
+            return candidate
+    return ""
+
+
+def _enrich_specialist_with_resume(
+    specialist: dict[str, Any],
+    *,
+    resume_url: str,
+    resume_text: str,
+) -> dict[str, Any]:
+    out = dict(specialist or {})
+    if resume_url:
+        out.setdefault("resume_url", resume_url)
+        out.setdefault("cv_url", resume_url)
+        source_urls = [str(value or "").strip() for value in (out.get("source_urls") or []) if str(value or "").strip()]
+        if resume_url not in source_urls:
+            source_urls.insert(0, resume_url)
+        out["source_urls"] = source_urls
+
+    role_hint = _extract_role_hint_from_resume_text(resume_text)
+    current_role = str(out.get("role") or "").strip().casefold()
+    if role_hint and current_role in {"", "-", "unknown", "none", "null", "роль не определена"}:
+        out["role"] = role_hint
+    stack = [str(value or "").strip() for value in (out.get("stack") or []) if str(value or "").strip()]
+    if role_hint and not any(value.casefold() == role_hint.casefold() for value in stack):
+        stack.insert(0, role_hint)
+    if stack:
+        out["stack"] = stack
+    return out
 
 
 def _extract_registry_contact_tokens(raw_text: str, payload: dict[str, Any]) -> list[str]:
@@ -581,8 +686,21 @@ def _upsert_internal_specialist(
     *,
     identity_key: str | None = None,
 ) -> str:
+    data = dict(data or {})
     role = data.get("role") or "Unknown"
     stack = data.get("stack") or []
+    role_mapping = map_role(
+        load_role_dictionary(engine),
+        role=role,
+        description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
+        stack=stack,
+    )
+    if role_mapping.get("role_mapped") and role_mapping.get("canonical_role"):
+        role = str(role_mapping["canonical_role"]).strip()
+        data["role"] = role
+        if not stack:
+            stack = [role]
+            data["stack"] = stack
     grade = data.get("grade")
     exp = data.get("experience_years_min")
     if data.get("experience_years_min") == data.get("experience_years_max"):
@@ -733,11 +851,24 @@ async def sync_own_specialists_registry(
     seen_keys: set[str] = set()
     stats = {"rows": 0, "saved": 0, "failed": 0, "ignored": 0, "deactivated": 0}
     existing_by_registry_key, existing_by_identity_key = _load_registry_bindings(engine, source_url)
+    resume_cache: dict[str, str] = {}
 
     for idx, item in enumerate(res.items, start=1):
         raw_text = (getattr(item, "text", "") or "").strip()
         if not raw_text:
             continue
+        item_metadata = dict(getattr(item, "metadata", {}) or {})
+        resume_url = _extract_registry_resume_url(item_metadata, raw_text)
+        resume_text = await _load_registry_resume_text(source_fetcher, resume_url, resume_cache)
+        enriched_raw_text = _compose_registry_resume_text(raw_text, resume_text, resume_url)
+        if resume_url:
+            item_metadata["resume_url"] = resume_url
+            item_metadata["cv_url"] = resume_url
+            for meta_key in ("structured_fields", "row_map"):
+                meta_value = item_metadata.get(meta_key)
+                if isinstance(meta_value, dict):
+                    meta_value.setdefault("resume_url", resume_url)
+                    meta_value.setdefault("cv_url", resume_url)
         locator = _registry_locator(item, idx)
         registry_key = _registry_key(source_url, locator)
         seen_keys.add(registry_key)
@@ -764,9 +895,10 @@ async def sync_own_specialists_registry(
                 stats["ignored"] += 1
                 continue
 
-            normalized = normalize_short_bench_line(raw_text)
+            normalized = normalize_short_bench_line(enriched_raw_text)
             pre = preprocess_for_llm(normalized, kind="BENCH")
-            specialist, parse_warning = await _extract_registry_specialist_payload(ollama, pre, raw_text)
+            specialist, parse_warning = await _extract_registry_specialist_payload(ollama, pre, enriched_raw_text)
+            specialist = _enrich_specialist_with_resume(specialist, resume_url=resume_url, resume_text=resume_text)
             if parse_warning:
                 specialist["parse_warning"] = parse_warning
             if _is_registry_row_hidden(raw_text, specialist):
@@ -817,7 +949,7 @@ async def sync_own_specialists_registry(
             specialist_id = _upsert_internal_specialist(
                 engine,
                 specialist,
-                raw_text,
+                enriched_raw_text,
                 emb,
                 status,
                 identity_key=identity_key,
@@ -850,7 +982,7 @@ async def sync_own_specialists_registry(
                 raw_text=raw_text,
                 source_meta=_build_registry_source_meta(
                     {
-                        **(getattr(item, "metadata", {}) or {}),
+                        **item_metadata,
                         "registry_key": registry_key,
                         "identity_key": identity_key,
                         "locator": locator,
