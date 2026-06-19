@@ -249,6 +249,40 @@ def _map_entity_role(engine, row: dict[str, Any]) -> dict[str, Any]:
     return {**row, **mapped}
 
 
+UNMAPPED_SPECIALIST_ROLE_LABEL = "Роль не определена"
+_INVALID_SPECIALIST_ROLE_VALUES = {
+    "",
+    "-",
+    ".",
+    "/",
+    "\\",
+    "s",
+    "unknown",
+    "none",
+    "null",
+    "n/a",
+    "—",
+    "нет информации в посте",
+}
+
+
+def _normalize_specialist_role_for_display(item: dict[str, Any]) -> dict[str, Any]:
+    canonical_role = _clean_text(item.get("canonical_role"))
+    normalized_role = _normalize_noise_text(canonical_role)
+    if item.get("role_mapped") and canonical_role and normalized_role not in _INVALID_SPECIALIST_ROLE_VALUES:
+        return {
+            **item,
+            "role": canonical_role,
+            "canonical_role": canonical_role,
+        }
+
+    return {
+        **item,
+        "role": UNMAPPED_SPECIALIST_ROLE_LABEL,
+        "canonical_role": None,
+    }
+
+
 def _looks_like_noise_vacancy(row: dict[str, Any]) -> bool:
     text_value = _normalize_noise_text(
         " ".join(
@@ -581,7 +615,8 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
     )
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "specialist", "limit": limit, "offset": offset, "own_url": own_url}).mappings().all()
-    return [_map_entity_role(engine, dict(row)) for row in rows]
+    items = [_map_entity_role(engine, dict(row)) for row in rows]
+    return [_normalize_specialist_role_for_display(item) for item in items]
 
 
 def count_specialists(engine, *, bench_scope: str = "all") -> int:
@@ -619,7 +654,7 @@ def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:
     )
     with engine.begin() as connection:
         row = connection.execute(query, {"entity_type": "specialist", "entity_id": specialist_id}).mappings().first()
-    return _map_entity_role(engine, dict(row)) if row else None
+    return _normalize_specialist_role_for_display(_map_entity_role(engine, dict(row))) if row else None
 
 
 def list_managed_entities(

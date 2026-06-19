@@ -123,9 +123,8 @@ def map_role(entries: list[dict[str, Any]], *, role: Any = None, description: An
                 best_alias = alias_text
 
     if best_match is None:
-        fallback_role = str(role or "").strip()
         return {
-            "canonical_role": fallback_role or None,
+            "canonical_role": None,
             "role_alias": None,
             "role_dictionary_id": None,
             "role_mapped": False,
