@@ -114,6 +114,22 @@ def test_build_structured_vacancy_item_closes_struck_vacancy_text():
     assert item["close_reason"] == "invalid_vacancy:strikethrough"
 
 
+def test_build_structured_vacancy_item_closes_digest_noise():
+    item = _build_structured_vacancy_item(
+        {"role": "Senior", "grade": "Senior", "description": ""},
+        (
+            "\u0410\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u044b \u043d\u0430 09.06 \u043f\u043e "
+            "\u043a\u043b\u044e\u0447\u0435\u0432\u044b\u043c \u0437\u0430\u043a\u0430\u0437\u0447\u0438\u043a\u0430\u043c. "
+            "\u041d\u0435 \u0441\u043c\u043e\u0442\u0440\u0438\u043c \u043f\u0435\u0440\u0435\u043a\u0443\u043f: "
+            "\u0441\u043f\u0435\u0446\u0438\u0430\u043b\u0438\u0441\u0442\u043e\u0432, \u0441 \u043a\u0435\u043c \u0432\u044b \u041d\u0415 "
+            "\u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u0435 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e"
+        ),
+    )
+
+    assert item["is_closed"] is True
+    assert item["close_reason"] == "invalid_vacancy:noise"
+
+
 def test_build_structured_specialist_item_uses_stack_when_role_is_url_and_extracts_name():
     fields = {
         "role": "https://docs.google.com/spreadsheets/d/example/edit?gid=0#gid=0",

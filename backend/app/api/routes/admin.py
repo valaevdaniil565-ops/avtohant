@@ -79,6 +79,20 @@ _VACANCY_CLOSED_MARKERS = (
 )
 
 
+_VACANCY_NOISE_MARKERS = (
+    "\u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u044b",
+    "\u043a\u043b\u044e\u0447\u0435\u0432\u044b\u043c \u0437\u0430\u043a\u0430\u0437\u0447\u0438\u043a\u0430\u043c",
+    "\u043d\u0435 \u0441\u043c\u043e\u0442\u0440\u0438\u043c \u043f\u0435\u0440\u0435\u043a\u0443\u043f",
+    "\u0441 \u043a\u0435\u043c \u0432\u044b \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u0435 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e",
+    "\u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u0435 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e",
+    "\u0432\u0438\u0434\u043e\u0441\u0438\u043a\u043e\u0432 \u043d\u0435\u0442",
+    "\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0430\u043a\u0446\u0438\u044e",
+    "\u0437\u0430\u0431\u044b\u043b \u0441\u043f\u0440\u043e\u0441\u0438\u0442\u044c",
+    "\u0438\u043b\u0438 \u0442\u0430\u043a \u043b\u0443\u0447\u0448\u0435",
+    "\u0430 \u0432\u044b \u0432\u043e\u043e\u0431\u0449\u0435 \u0437\u0430\u043c\u0435\u0442\u0438\u043b\u0438",
+)
+
+
 def _run_async_compatible(coro):
     if sys.platform.startswith("win") and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -146,6 +160,8 @@ def _looks_closed_vacancy(raw_text: object, source_meta: object, raw_entities: o
         return True, struck_reason
 
     normalized = _normalize_vacancy_text(raw_text)
+    if any(marker in normalized for marker in _VACANCY_NOISE_MARKERS):
+        return True, "invalid_vacancy:noise"
     if any(marker in normalized for marker in _VACANCY_CLOSED_MARKERS):
         return True, "text_marker"
 
@@ -1023,18 +1039,19 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
             should_close, close_reason = _looks_closed_vacancy(raw_text, row.get("source_meta"), row.get("raw_entities"))
             if not should_close:
                 continue
+            next_status = "hidden" if str(close_reason or "").startswith("invalid_vacancy:") else "closed"
             connection.execute(
                 text(
                     """
                     UPDATE vacancies
-                    SET status = 'closed',
+                    SET status = :status,
                         close_reason = COALESCE(NULLIF(:close_reason, ''), close_reason),
                         closed_at = COALESCE(closed_at, NOW()),
                         updated_at = NOW()
                     WHERE id = CAST(:vacancy_id AS uuid)
                     """
                 ),
-                {"vacancy_id": str(row["id"]), "close_reason": close_reason},
+                {"vacancy_id": str(row["id"]), "close_reason": close_reason, "status": next_status},
             )
             closed_vacancies += 1
 

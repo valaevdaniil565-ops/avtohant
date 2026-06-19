@@ -362,6 +362,35 @@ _VACANCY_SIGNAL_RE = re.compile(
     r")\b"
 )
 
+_VACANCY_NOISE_RE = re.compile(
+    "|".join(
+        re.escape(marker)
+        for marker in (
+            "\u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u044b",
+            "\u043a\u043b\u044e\u0447\u0435\u0432\u044b\u043c \u0437\u0430\u043a\u0430\u0437\u0447\u0438\u043a\u0430\u043c",
+            "\u043d\u0435 \u0441\u043c\u043e\u0442\u0440\u0438\u043c \u043f\u0435\u0440\u0435\u043a\u0443\u043f",
+            "\u0441 \u043a\u0435\u043c \u0432\u044b \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u0435 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e",
+            "\u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u0435 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e",
+            "\u0432\u0438\u0434\u043e\u0441\u0438\u043a\u043e\u0432 \u043d\u0435\u0442",
+            "\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0430\u043a\u0446\u0438\u044e",
+            "\u0437\u0430\u0431\u044b\u043b \u0441\u043f\u0440\u043e\u0441\u0438\u0442\u044c",
+            "\u0438\u043b\u0438 \u0442\u0430\u043a \u043b\u0443\u0447\u0448\u0435",
+            "\u0430 \u0432\u044b \u0432\u043e\u043e\u0431\u0449\u0435 \u0437\u0430\u043c\u0435\u0442\u0438\u043b\u0438",
+        )
+    ),
+    re.IGNORECASE,
+)
+_VACANCY_NOISE_ROLES = {
+    "",
+    "-",
+    "/",
+    "\\",
+    "s",
+    "unknown",
+    "\u2014",
+    "\u043d\u0435\u0442 \u0438\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u0438 \u0432 \u043f\u043e\u0441\u0442\u0435",
+}
+
 
 def coerce_bool(value: Any) -> bool:
     if isinstance(value, bool):
@@ -402,6 +431,25 @@ def has_vacancy_signal(fields: dict[str, Any], raw_unit_text: str, *, role: str 
     )
     haystack = "\n".join(str(value or "") for value in values)
     return bool(_VACANCY_SIGNAL_RE.search(haystack))
+
+
+def looks_like_vacancy_noise(fields: dict[str, Any], raw_unit_text: str, *, role: str | None = None) -> bool:
+    role_value = re.sub(r"\s+", " ", str(role or fields.get("role") or "").strip().lower())
+    if role_value in _VACANCY_NOISE_ROLES:
+        return True
+    haystack = "\n".join(
+        str(value or "")
+        for value in (
+            raw_unit_text,
+            fields.get("role"),
+            fields.get("company"),
+            fields.get("client"),
+            fields.get("description"),
+            fields.get("requirements_text"),
+            fields.get("responsibilities_text"),
+        )
+    )
+    return bool(_VACANCY_NOISE_RE.search(haystack))
 
 
 def structured_description(fields: dict[str, Any], raw_unit_text: str) -> str:
@@ -458,6 +506,9 @@ def build_structured_vacancy_item(fields: dict[str, Any], raw_unit_text: str) ->
     detected_closed, detected_close_reason = detect_vacancy_closed(fields, raw_unit_text)
     is_closed = coerce_bool(fields.get("is_closed")) or detected_closed
     close_reason = fields.get("close_reason") or detected_close_reason
+    if looks_like_vacancy_noise(fields, raw_unit_text, role=role):
+        is_closed = True
+        close_reason = close_reason or "invalid_vacancy:noise"
     if not has_vacancy_signal(fields, raw_unit_text, role=role, stack=stack):
         is_closed = True
         close_reason = close_reason or "invalid_vacancy:no_vacancy_signal"

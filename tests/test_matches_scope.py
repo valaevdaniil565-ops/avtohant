@@ -31,6 +31,8 @@ def test_active_vacancy_filter_excludes_obvious_chat_noise():
     assert "v.status='active'" in condition
     assert "\u0432\u0438\u0434\u043e\u0441\u0438\u043a\u043e\u0432 \u043d\u0435\u0442" in condition
     assert "\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0430\u043a\u0446\u0438\u044e" in condition
+    assert "\u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u044b" in condition
+    assert "LOWER(BTRIM(COALESCE(v.role, ''))) = 's'" in condition
 
 
 def test_rank_specialist_hits_marks_source_based_own_bench():

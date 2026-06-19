@@ -13,11 +13,27 @@ MATCH_THRESHOLD = 0.55
 OWN_BENCH_MATCH_THRESHOLD = 0.45
 
 _VACANCY_NOISE_SQL_MARKERS = (
+    "\u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u044b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u044b",
+    "\u043a\u043b\u044e\u0447\u0435\u0432\u044b\u043c \u0437\u0430\u043a\u0430\u0437\u0447\u0438\u043a\u0430\u043c",
+    "\u043d\u0435 \u0441\u043c\u043e\u0442\u0440\u0438\u043c \u043f\u0435\u0440\u0435\u043a\u0443\u043f",
+    "\u0441 \u043a\u0435\u043c \u0432\u044b \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u0435 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e",
+    "\u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442\u0435 \u043d\u0430\u043f\u0440\u044f\u043c\u0443\u044e",
     "\u0432\u0438\u0434\u043e\u0441\u0438\u043a\u043e\u0432 \u043d\u0435\u0442",
     "\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0430\u043a\u0446\u0438\u044e",
     "\u0437\u0430\u0431\u044b\u043b \u0441\u043f\u0440\u043e\u0441\u0438\u0442\u044c",
     "\u0438\u043b\u0438 \u0442\u0430\u043a \u043b\u0443\u0447\u0448\u0435",
     "\u0430 \u0432\u044b \u0432\u043e\u043e\u0431\u0449\u0435 \u0437\u0430\u043c\u0435\u0442\u0438\u043b\u0438",
+)
+
+_VACANCY_NOISE_SQL_ROLES = (
+    "",
+    "-",
+    "/",
+    "\\",
+    "s",
+    "unknown",
+    "\u2014",
+    "\u043d\u0435\u0442 \u0438\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u0438 \u0432 \u043f\u043e\u0441\u0442\u0435",
 )
 
 
@@ -29,8 +45,11 @@ def _vacancy_noise_filter_sql(vacancy_alias: str = "v") -> str:
         f"COALESCE({vacancy_alias}.original_text, '')"
         f"))"
     )
+    role = f"LOWER(BTRIM(COALESCE({vacancy_alias}.role, '')))"
     conditions = " OR ".join(f"{haystack} LIKE '%{marker}%'" for marker in _VACANCY_NOISE_SQL_MARKERS)
-    return f"NOT ({conditions})" if conditions else "TRUE"
+    role_conditions = " OR ".join(f"{role} = '{value}'" for value in _VACANCY_NOISE_SQL_ROLES)
+    all_conditions = " OR ".join(part for part in (conditions, role_conditions) if part)
+    return f"NOT ({all_conditions})" if all_conditions else "TRUE"
 
 
 def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
