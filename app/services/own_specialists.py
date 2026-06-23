@@ -51,6 +51,13 @@ def ensure_own_specialists_registry_table(engine) -> None:
         )
         """,
         "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS identity_key VARCHAR(128)",
+        "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS locator VARCHAR(255)",
+        "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS raw_text TEXT",
+        "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS parsed_payload JSONB",
+        "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS parse_status VARCHAR(20) NOT NULL DEFAULT 'pending'",
+        "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS last_error TEXT",
+        "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ",
         "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS is_internal BOOLEAN DEFAULT FALSE",
     ]
     with engine.begin() as c:
@@ -660,7 +667,11 @@ def _load_registry_sync_baseline(engine, source_url: str) -> dict[str, int]:
           COUNT(*) FILTER (
             WHERE COALESCE(parse_status, '') = 'ok'
               AND specialist_id IS NOT NULL
-          ) AS known_ok_rows
+          ) AS known_ok_rows,
+          COUNT(*) FILTER (
+            WHERE specialist_id IS NOT NULL
+              AND COALESCE(last_error, '') <> 'hidden_registry_row'
+          ) AS historical_bound_rows
         FROM own_specialists_registry
         WHERE source_url = :source_url
         """
@@ -670,6 +681,7 @@ def _load_registry_sync_baseline(engine, source_url: str) -> dict[str, int]:
     return {
         "active_ok_rows": int(row.get("active_ok_rows") or 0),
         "known_ok_rows": int(row.get("known_ok_rows") or 0),
+        "historical_bound_rows": int(row.get("historical_bound_rows") or 0),
     }
 
 
@@ -688,6 +700,34 @@ def _is_suspicious_partial_registry_fetch(fetched_rows: int, baseline_rows: int)
         return False
     min_expected = max(3, int(baseline_rows * _own_bench_min_fetch_ratio()))
     return fetched_rows < min_expected
+
+
+def _restore_registry_rows_after_partial_fetch(engine, source_url: str) -> int:
+    q = text(
+        """
+        WITH restored_registry AS (
+          UPDATE own_specialists_registry
+          SET is_active = TRUE,
+              parse_status = 'ok',
+              last_error = NULL,
+              updated_at = NOW()
+          WHERE source_url = :source_url
+            AND specialist_id IS NOT NULL
+            AND COALESCE(last_error, '') <> 'hidden_registry_row'
+          RETURNING specialist_id
+        )
+        UPDATE specialists s
+        SET status = 'active',
+            is_internal = TRUE,
+            expires_at = NULL,
+            updated_at = NOW()
+        WHERE s.id IN (SELECT specialist_id FROM restored_registry)
+        RETURNING s.id
+        """
+    )
+    with engine.begin() as c:
+        rows = c.execute(q, {"source_url": source_url}).mappings().all()
+    return len(rows)
 
 
 def _load_registry_bindings(engine, source_url: str) -> tuple[dict[str, RegistryBinding], dict[str, RegistryBinding]]:
@@ -952,11 +992,16 @@ async def sync_own_specialists_registry(
     seen_keys: set[str] = set()
     baseline = _load_registry_sync_baseline(engine, source_url)
     fetched_rows = len(res.items or [])
-    baseline_rows = max(int(baseline.get("active_ok_rows") or 0), int(baseline.get("known_ok_rows") or 0))
+    baseline_rows = max(
+        int(baseline.get("active_ok_rows") or 0),
+        int(baseline.get("known_ok_rows") or 0),
+        int(baseline.get("historical_bound_rows") or 0),
+    )
     if _is_suspicious_partial_registry_fetch(fetched_rows, baseline_rows):
+        restored_rows = _restore_registry_rows_after_partial_fetch(engine, source_url)
         raise RuntimeError(
             "own_bench_partial_fetch_guard: "
-            f"fetched {fetched_rows} rows, previous known rows {baseline_rows}; previous registry preserved"
+            f"fetched {fetched_rows} rows, previous known rows {baseline_rows}, restored rows {restored_rows}; previous registry preserved"
         )
 
     stats = {
@@ -964,6 +1009,7 @@ async def sync_own_specialists_registry(
         "fetched_rows": fetched_rows,
         "previous_active_rows": int(baseline.get("active_ok_rows") or 0),
         "previous_known_rows": int(baseline.get("known_ok_rows") or 0),
+        "previous_historical_rows": int(baseline.get("historical_bound_rows") or 0),
         "saved": 0,
         "failed": 0,
         "ignored": 0,

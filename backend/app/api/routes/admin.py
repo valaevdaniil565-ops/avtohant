@@ -30,6 +30,7 @@ from app.services.app_settings import (
 )
 from app.services.partner_companies import extract_partner_company_sources_from_sheet
 from app.services.audit_log import write_audit_event
+from app.services.own_specialists import ensure_own_specialists_registry_table
 from app.utils.telegram_proxy import get_telegram_requests_proxies
 from app.use_cases import imports as import_use_cases
 from app.use_cases import extraction as extraction_use_cases
@@ -414,6 +415,7 @@ def _select_matching_candidates(
 
 
 def _prune_stale_matches(engine) -> int:
+    ensure_own_specialists_registry_table(engine)
     own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
     visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
     active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
@@ -585,6 +587,7 @@ def _repair_saved_vacancy_for_matching(engine, vacancy: dict[str, object]) -> di
 
 
 def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> MatchingRebuildResponse:
+    ensure_own_specialists_registry_table(engine)
     own_bench_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
     specialists = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=own_bench_url)
     processed_vacancies = 0
@@ -959,8 +962,17 @@ def import_telegram_vacancies(limit: int = 200) -> TelegramImportResponse:
 @router.post("/matching/rebuild", response_model=MatchingRebuildResponse)
 def rebuild_matching(limit: int = FULL_REFRESH_LIMIT) -> MatchingRebuildResponse:
     engine = get_engine()
-    _prune_stale_matches(engine)
-    return _rebuild_matching_now(engine, limit=limit)
+    try:
+        _prune_stale_matches(engine)
+        return _rebuild_matching_now(engine, limit=limit)
+    except Exception as exc:
+        write_audit_event(
+            engine,
+            event_type="matching.rebuild_failed",
+            entity_type="system",
+            payload={"limit": limit, "error": f"{type(exc).__name__}: {exc}"},
+        )
+        raise HTTPException(status_code=500, detail=f"matching_rebuild_failed: {type(exc).__name__}: {exc}") from exc
 
 
 @router.post("/refresh/full", response_model=FullRefreshResponse)

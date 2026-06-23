@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_setting
+from app.services.own_specialists import ensure_own_specialists_registry_table
 from app.use_cases.matching import list_live_own_bench_matches, list_recent_matches
 from backend.app.api.deps import get_source_fetcher
 from backend.app.db.session import get_engine
@@ -44,6 +45,7 @@ def list_matches(
     scope: str | None = Query(default=None, pattern="^(own|partner|all)?$"),
 ) -> dict[str, object]:
     engine = get_engine()
+    ensure_own_specialists_registry_table(engine)
     own_bench_url = _own_bench_url(engine)
     if scope == "own":
         items = list_recent_matches(
@@ -80,6 +82,8 @@ def list_matches(
 
 @router.post("/{vacancy_id}/{specialist_id}/feedback")
 def set_match_feedback(vacancy_id: str, specialist_id: str, payload: MatchFeedbackRequest) -> dict[str, object]:
+    engine = get_engine()
+    ensure_own_specialists_registry_table(engine)
     feedback = "approved" if payload.action in {"approve", "approved"} else "rejected"
     query = text(
         """
@@ -91,7 +95,7 @@ def set_match_feedback(vacancy_id: str, specialist_id: str, payload: MatchFeedba
         RETURNING id, vacancy_id, specialist_id, hr_feedback
         """
     )
-    with get_engine().begin() as connection:
+    with engine.begin() as connection:
         row = connection.execute(
             query,
             {

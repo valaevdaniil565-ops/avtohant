@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 
+from app.services.own_specialists import ensure_own_specialists_registry_table
 from app.use_cases.entities import count_specialists, get_specialist, get_specialist_matches, list_sources_for_entity, list_specialists
 from backend.app.api.serializers import normalize_row
 from backend.app.api.deps import get_ollama_client
@@ -16,6 +17,7 @@ def list_specialists_endpoint(
     bench_scope: str = Query(default="all", pattern="^(all|own|partner)$"),
 ) -> SpecialistListResponse:
     engine = get_engine()
+    ensure_own_specialists_registry_table(engine)
     items = [SpecialistItem(**normalize_row(row)) for row in list_specialists(engine, limit=limit, offset=offset, bench_scope=bench_scope)]
     total = count_specialists(engine, bench_scope=bench_scope)
     return SpecialistListResponse(items=items, total=total, limit=limit, offset=offset)
@@ -24,6 +26,7 @@ def list_specialists_endpoint(
 @router.get("/{specialist_id}", response_model=SpecialistDetailResponse)
 def get_specialist_endpoint(specialist_id: str) -> SpecialistDetailResponse:
     engine = get_engine()
+    ensure_own_specialists_registry_table(engine)
     item = get_specialist(engine, specialist_id)
     if item is None:
         raise HTTPException(status_code=404, detail="specialist_not_found")
@@ -33,7 +36,9 @@ def get_specialist_endpoint(specialist_id: str) -> SpecialistDetailResponse:
 
 @router.get("/{specialist_id}/matches", response_model=MatchListResponse)
 def get_specialist_matches_endpoint(specialist_id: str, limit: int = Query(default=20, ge=1, le=100)) -> MatchListResponse:
-    specialist, hits = get_specialist_matches(get_engine(), get_ollama_client(), specialist_id, limit=limit)
+    engine = get_engine()
+    ensure_own_specialists_registry_table(engine)
+    specialist, hits = get_specialist_matches(engine, get_ollama_client(), specialist_id, limit=limit)
     if specialist is None:
         raise HTTPException(status_code=404, detail="specialist_not_found")
     items = [
