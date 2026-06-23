@@ -5,6 +5,7 @@ from app.services.own_specialists import (
     _build_registry_source_meta,
     _extract_registry_specialist_name,
     _extract_registry_specialist_payload,
+    _is_suspicious_partial_registry_fetch,
     _is_registry_specialist_candidate,
     _resolve_registry_specialist_name,
 )
@@ -191,3 +192,11 @@ def test_unavailable_own_bench_row_is_not_available_for_matching():
     )
 
     assert not resolve_specialist_is_available({"is_available": True}, raw_text)
+
+
+def test_partial_registry_fetch_guard_blocks_obvious_truncation(monkeypatch):
+    monkeypatch.delenv("OWN_BENCH_SYNC_MIN_FETCH_RATIO", raising=False)
+
+    assert _is_suspicious_partial_registry_fetch(1, 16)
+    assert not _is_suspicious_partial_registry_fetch(15, 16)
+    assert not _is_suspicious_partial_registry_fetch(1, 3)

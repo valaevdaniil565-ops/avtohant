@@ -25,6 +25,8 @@ def test_own_bench_condition_uses_valid_active_registry_without_url_filter():
     assert "resume_url" in condition
     assert "cv_url" in condition
     assert "blocked_reg.is_active = FALSE" in condition
+    assert "blocked_reg.last_error" in condition
+    assert "hidden_registry_row" in condition
     assert "on[[:space:]]+project" in condition
     assert "own_url" not in condition
 

@@ -140,6 +140,7 @@ def _valid_own_bench_registry_condition_sql(specialist_alias: str = "s") -> str:
             FROM own_specialists_registry blocked_reg
             WHERE blocked_reg.specialist_id = {specialist_alias}.id
               AND blocked_reg.is_active = FALSE
+              AND COALESCE(blocked_reg.last_error, '') = 'hidden_registry_row'
           )
     """
 

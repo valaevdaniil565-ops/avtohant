@@ -632,6 +632,64 @@ def _upsert_registry_row(
         )
 
 
+def _mark_registry_row_sync_error(engine, registry_key: str, error: str) -> None:
+    with engine.begin() as c:
+        c.execute(
+            text(
+                """
+                UPDATE own_specialists_registry
+                SET last_error = :error,
+                    last_synced_at = NOW(),
+                    updated_at = NOW()
+                WHERE registry_key = :registry_key
+                """
+            ),
+            {"registry_key": registry_key, "error": error[:1000]},
+        )
+
+
+def _load_registry_sync_baseline(engine, source_url: str) -> dict[str, int]:
+    q = text(
+        """
+        SELECT
+          COUNT(*) FILTER (
+            WHERE is_active = TRUE
+              AND COALESCE(parse_status, '') = 'ok'
+              AND specialist_id IS NOT NULL
+          ) AS active_ok_rows,
+          COUNT(*) FILTER (
+            WHERE COALESCE(parse_status, '') = 'ok'
+              AND specialist_id IS NOT NULL
+          ) AS known_ok_rows
+        FROM own_specialists_registry
+        WHERE source_url = :source_url
+        """
+    )
+    with engine.begin() as c:
+        row = c.execute(q, {"source_url": source_url}).mappings().first() or {}
+    return {
+        "active_ok_rows": int(row.get("active_ok_rows") or 0),
+        "known_ok_rows": int(row.get("known_ok_rows") or 0),
+    }
+
+
+def _own_bench_min_fetch_ratio() -> float:
+    try:
+        ratio = float(os.getenv("OWN_BENCH_SYNC_MIN_FETCH_RATIO", "0.6"))
+    except Exception:
+        ratio = 0.6
+    return max(0.1, min(1.0, ratio))
+
+
+def _is_suspicious_partial_registry_fetch(fetched_rows: int, baseline_rows: int) -> bool:
+    if baseline_rows < 5:
+        return False
+    if fetched_rows >= baseline_rows:
+        return False
+    min_expected = max(3, int(baseline_rows * _own_bench_min_fetch_ratio()))
+    return fetched_rows < min_expected
+
+
 def _load_registry_bindings(engine, source_url: str) -> tuple[dict[str, RegistryBinding], dict[str, RegistryBinding]]:
     q = text(
         """
@@ -784,9 +842,9 @@ def _upsert_internal_specialist(
           description = EXCLUDED.description,
           original_text = EXCLUDED.original_text,
           embedding = COALESCE(EXCLUDED.embedding, specialists.embedding),
-          status = CASE WHEN specialists.status = 'hidden' THEN specialists.status ELSE EXCLUDED.status END,
+          status = EXCLUDED.status,
           expires_at = NULL,
-          hired_at = CASE WHEN specialists.status = 'hidden' THEN specialists.hired_at ELSE EXCLUDED.hired_at END,
+          hired_at = EXCLUDED.hired_at,
           is_internal = TRUE,
           updated_at = NOW()
         RETURNING id
@@ -892,7 +950,26 @@ async def sync_own_specialists_registry(
         raise RuntimeError(res.error or "registry fetch failed")
 
     seen_keys: set[str] = set()
-    stats = {"rows": 0, "saved": 0, "failed": 0, "ignored": 0, "deactivated": 0}
+    baseline = _load_registry_sync_baseline(engine, source_url)
+    fetched_rows = len(res.items or [])
+    baseline_rows = max(int(baseline.get("active_ok_rows") or 0), int(baseline.get("known_ok_rows") or 0))
+    if _is_suspicious_partial_registry_fetch(fetched_rows, baseline_rows):
+        raise RuntimeError(
+            "own_bench_partial_fetch_guard: "
+            f"fetched {fetched_rows} rows, previous known rows {baseline_rows}; previous registry preserved"
+        )
+
+    stats = {
+        "rows": 0,
+        "fetched_rows": fetched_rows,
+        "previous_active_rows": int(baseline.get("active_ok_rows") or 0),
+        "previous_known_rows": int(baseline.get("known_ok_rows") or 0),
+        "saved": 0,
+        "failed": 0,
+        "ignored": 0,
+        "retained_on_error": 0,
+        "deactivated": 0,
+    }
     existing_by_registry_key, existing_by_identity_key = _load_registry_bindings(engine, source_url)
     resume_cache: dict[str, str] = {}
 
@@ -966,6 +1043,10 @@ async def sync_own_specialists_registry(
             if not _is_registry_specialist_candidate(raw_text, specialist):
                 previous_binding = existing_by_registry_key.get(registry_key)
                 retained_specialist_id = previous_binding.specialist_id if previous_binding else None
+                if retained_specialist_id:
+                    _mark_registry_row_sync_error(engine, registry_key, "not_a_grounded_specialist_row")
+                    stats["retained_on_error"] += 1
+                    continue
                 _upsert_registry_row(
                     engine,
                     registry_key=registry_key,
@@ -1040,6 +1121,11 @@ async def sync_own_specialists_registry(
             log.warning("Own specialist row sync failed locator=%s error=%s", locator, type(e).__name__)
             previous_binding = existing_by_registry_key.get(registry_key)
             retained_specialist_id = previous_binding.specialist_id if previous_binding else None
+            if retained_specialist_id:
+                _mark_registry_row_sync_error(engine, registry_key, f"{type(e).__name__}: {e}")
+                stats["failed"] += 1
+                stats["retained_on_error"] += 1
+                continue
             _upsert_registry_row(
                 engine,
                 registry_key=registry_key,
