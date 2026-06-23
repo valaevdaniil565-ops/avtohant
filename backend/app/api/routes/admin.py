@@ -1133,6 +1133,7 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
     )
     processed_vacancies = 0
     closed_vacancies = 0
+    deleted_vacancies = 0
     with engine.begin() as connection:
         rows = connection.execute(query, {"limit": max(1, min(limit, 5000))}).mappings().all()
         for row in rows:
@@ -1168,21 +1169,18 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
                     close_reason = expire_reason
             if not should_close:
                 continue
-            next_status = "hidden" if str(close_reason or "").startswith("invalid_vacancy:") else "closed"
-            connection.execute(
+            result = connection.execute(
                 text(
                     """
-                    UPDATE vacancies
-                    SET status = :status,
-                        close_reason = COALESCE(NULLIF(:close_reason, ''), close_reason),
-                        closed_at = COALESCE(closed_at, NOW()),
-                        updated_at = NOW()
+                    DELETE FROM vacancies
                     WHERE id = CAST(:vacancy_id AS uuid)
                     """
                 ),
-                {"vacancy_id": str(row["id"]), "close_reason": close_reason, "status": next_status},
+                {"vacancy_id": str(row["id"])},
             )
-            closed_vacancies += 1
+            removed = max(0, int(result.rowcount or 0))
+            deleted_vacancies += removed
+            closed_vacancies += removed
 
     write_audit_event(
         engine,
@@ -1191,6 +1189,7 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
         payload={
             "processed_vacancies": processed_vacancies,
             "closed_vacancies": closed_vacancies,
+            "deleted_vacancies": deleted_vacancies,
             "vacancy_ttl_business_days": VACANCY_TTL_BUSINESS_DAYS,
         },
     )
@@ -1198,6 +1197,7 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
         status="ok",
         processed_vacancies=processed_vacancies,
         closed_vacancies=closed_vacancies,
+        deleted_vacancies=deleted_vacancies,
     )
 
 

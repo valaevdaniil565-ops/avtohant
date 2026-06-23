@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import text
@@ -2756,6 +2757,14 @@ def list_stored_specialist_matches_for_vacancy(
             ranked["stored_match_rank"] = row.get("rank")
             out.append(ranked)
             continue
+        hit["sim"] = stored_score
+        hit["stored_match_rank"] = row.get("rank")
+        hit["score_components"] = {
+            "stored_match_score": stored_score,
+            "rate_score": stored_rate_score,
+            "stored_without_current_rerank": True,
+        }
+        out.append(hit)
     return out
 
 
@@ -2769,7 +2778,7 @@ def list_stored_vacancy_matches_for_specialist(
     if not specialist_id:
         return []
     sql = text(
-        """
+        f"""
         SELECT
           m.similarity_score,
           m.rank,
@@ -2825,6 +2834,14 @@ def list_stored_vacancy_matches_for_specialist(
             ranked["stored_match_rank"] = row.get("rank")
             out.append(ranked)
             continue
+        hit["sim"] = stored_score
+        hit["stored_match_rank"] = row.get("rank")
+        hit["score_components"] = {
+            "stored_match_score": stored_score,
+            "rate_score": stored_rate_score,
+            "stored_without_current_rerank": True,
+        }
+        out.append(hit)
     return out
 
 
@@ -2935,6 +2952,9 @@ def list_recent_matches(
           m.similarity_score,
           m.rank,
           m.hr_feedback,
+          m.hr_feedback_reason,
+          m.hr_feedback_comment,
+          m.hr_feedback_at,
           m.created_at,
           m.created_at AS match_created_at,
           v.role AS vacancy_role,
@@ -3083,7 +3103,12 @@ def list_recent_matches(
             hydrated["score_components"] = components
             hydrated["stack_overlap"] = components.get("stack_overlap") or []
         else:
-            continue
+            hydrated["score_components"] = {
+                "stored_match_score": float(item.get("similarity_score") or 0.0),
+                "rate_score": _budget_alignment_score(_rate_anchor(vacancy_entity), _rate_anchor(specialist_entity)),
+                "stored_without_current_rerank": True,
+            }
+            hydrated["stack_overlap"] = []
         filtered.append(_sanitize_match_payload(hydrated))
         if len(filtered) >= limit:
             break
@@ -3183,13 +3208,15 @@ def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
 
 
 def _live_match_item_from_ranked(vacancy: dict[str, Any], specialist: dict[str, Any], rank: int) -> dict[str, Any]:
+    created_at = datetime.now(timezone.utc)
     return _sanitize_match_payload(
         {
             "vacancy_id": vacancy.get("id"),
             "specialist_id": specialist.get("id"),
             "similarity_score": specialist.get("sim"),
             "rank": rank,
-            "created_at": None,
+            "created_at": created_at,
+            "match_created_at": created_at,
             "vacancy_role": vacancy.get("role"),
             "vacancy_company": vacancy.get("company"),
             "vacancy_stack": vacancy.get("stack"),
@@ -3224,6 +3251,23 @@ def _live_match_item_from_ranked(vacancy: dict[str, Any], specialist: dict[str, 
     )
 
 
+def _feedback_pair_keys(engine) -> set[tuple[str, str]]:
+    sql = text(
+        """
+        SELECT vacancy_id, specialist_id
+        FROM matches
+        WHERE COALESCE(hr_feedback, '') IN ('approved', 'rejected')
+        """
+    )
+    with engine.begin() as connection:
+        rows = connection.execute(sql).mappings().all()
+    return {
+        (str(row["vacancy_id"]), str(row["specialist_id"]))
+        for row in rows
+        if row.get("vacancy_id") and row.get("specialist_id")
+    }
+
+
 def list_live_own_bench_matches(engine, *, limit: int = 20, own_bench_url: Optional[str] = None) -> list[dict[str, Any]]:
     own_specialists = list_active_specialists_for_matching(
         engine,
@@ -3235,13 +3279,14 @@ def list_live_own_bench_matches(engine, *, limit: int = 20, own_bench_url: Optio
 
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    feedback_pairs = _feedback_pair_keys(engine)
     for vacancy in list_active_vacancies_for_matching(engine):
         ranked_hits, _ = rank_specialist_hits(vacancy, own_specialists)
         for hit in ranked_hits[:5]:
             if not passes_match_threshold(hit):
                 continue
             key = (str(vacancy.get("id") or ""), str(hit.get("id") or ""))
-            if not key[0] or not key[1] or key in seen:
+            if not key[0] or not key[1] or key in seen or key in feedback_pairs:
                 continue
             seen.add(key)
             out.append(_live_match_item_from_ranked(vacancy, hit, len(out) + 1))

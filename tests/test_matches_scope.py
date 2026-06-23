@@ -1,3 +1,5 @@
+from fastapi import HTTPException
+
 from backend.app.api.routes import matches
 from app.use_cases import matching as matching_use_cases
 
@@ -87,6 +89,8 @@ def test_list_matches_default_supplements_own_scope(monkeypatch):
     monkeypatch.setattr(matches, "get_engine", lambda: engine)
     monkeypatch.setattr(matches, "get_setting", lambda engine_arg, key: "own-url")
     monkeypatch.setattr(matches, "get_source_fetcher", lambda: "fetcher")
+    monkeypatch.setattr(matches, "ensure_own_specialists_registry_table", lambda engine_arg: None)
+    monkeypatch.setattr(matches, "_ensure_match_feedback_storage", lambda engine_arg: None)
     monkeypatch.setattr(matches, "list_recent_matches", fake_list_recent_matches)
 
     response = matches.list_matches(with_live_refs=True, limit=10, scope=None)
@@ -105,7 +109,11 @@ def test_list_matches_default_supplements_own_scope(monkeypatch):
             "is_own_bench_source": True,
         },
     ]
-    assert calls == [(engine, 10, "fetcher", None, "own-url"), (engine, 10, "fetcher", "own", "own-url")]
+    assert calls == [
+        (engine, 10, "fetcher", None, "own-url"),
+        (engine, 10, "fetcher", "own", "own-url"),
+        (engine, 10, "fetcher", "partner", "own-url"),
+    ]
 
 
 def test_list_matches_own_scope_queries_own_before_limit(monkeypatch):
@@ -115,9 +123,13 @@ def test_list_matches_own_scope_queries_own_before_limit(monkeypatch):
         calls.append(source_scope)
         return [{"vacancy_id": "v", "specialist_id": "own"}]
 
-    monkeypatch.setattr(matches, "get_engine", lambda: object())
+    engine = object()
+
+    monkeypatch.setattr(matches, "get_engine", lambda: engine)
     monkeypatch.setattr(matches, "get_setting", lambda engine_arg, key: "own-url")
     monkeypatch.setattr(matches, "get_source_fetcher", lambda: None)
+    monkeypatch.setattr(matches, "ensure_own_specialists_registry_table", lambda engine_arg: None)
+    monkeypatch.setattr(matches, "_ensure_match_feedback_storage", lambda engine_arg: None)
     monkeypatch.setattr(matches, "list_recent_matches", fake_list_recent_matches)
 
     response = matches.list_matches(limit=10, scope="own")
@@ -135,6 +147,8 @@ def test_list_matches_own_scope_falls_back_to_live_matches(monkeypatch):
     monkeypatch.setattr(matches, "get_engine", lambda: engine)
     monkeypatch.setattr(matches, "get_setting", lambda engine_arg, key: "own-url")
     monkeypatch.setattr(matches, "get_source_fetcher", lambda: None)
+    monkeypatch.setattr(matches, "ensure_own_specialists_registry_table", lambda engine_arg: None)
+    monkeypatch.setattr(matches, "_ensure_match_feedback_storage", lambda engine_arg: None)
     monkeypatch.setattr(matches, "list_recent_matches", fake_list_recent_matches)
     monkeypatch.setattr(
         matches,
@@ -145,3 +159,65 @@ def test_list_matches_own_scope_falls_back_to_live_matches(monkeypatch):
     response = matches.list_matches(limit=10, scope="own")
 
     assert response["items"] == [{"vacancy_id": "v", "specialist_id": "live-own"}]
+
+
+def test_reject_feedback_requires_reason():
+    try:
+        matches._normalize_match_feedback_payload(matches.MatchFeedbackRequest(action="reject"))
+    except HTTPException as exc:
+        assert exc.status_code == 400
+        assert exc.detail == "reject_reason_required"
+    else:
+        raise AssertionError("reject without reason must fail")
+
+
+def test_reject_feedback_other_requires_comment():
+    try:
+        matches._normalize_match_feedback_payload(
+            matches.MatchFeedbackRequest(action="reject", reason_code="other")
+        )
+    except HTTPException as exc:
+        assert exc.status_code == 400
+        assert exc.detail == "reject_comment_required_for_other"
+    else:
+        raise AssertionError("other reject reason without comment must fail")
+
+
+def test_reject_feedback_normalizes_learning_payload():
+    normalized = matches._normalize_match_feedback_payload(
+        matches.MatchFeedbackRequest(
+            action="reject",
+            reason_code="stack_mismatch",
+            reason_text="",
+            comment="  стек не совпал  ",
+            score=1.5,
+            rank=0,
+        )
+    )
+
+    assert normalized["feedback"] == "rejected"
+    assert normalized["reason_code"] == "stack_mismatch"
+    assert normalized["reason_text"] == matches.REJECT_REASON_LABELS["stack_mismatch"]
+    assert normalized["comment"] == "стек не совпал"
+    assert normalized["score"] == 1.0
+    assert normalized["rank"] == 1
+
+
+def test_approve_feedback_clears_reject_reason():
+    normalized = matches._normalize_match_feedback_payload(
+        matches.MatchFeedbackRequest(
+            action="approve",
+            reason_code="bad_vacancy",
+            reason_text="wrong",
+            comment="ignore",
+            score=0.75,
+            rank=4,
+        )
+    )
+
+    assert normalized["feedback"] == "approved"
+    assert normalized["reason_code"] == ""
+    assert normalized["reason_text"] == ""
+    assert normalized["comment"] == ""
+    assert normalized["score"] == 0.75
+    assert normalized["rank"] == 4

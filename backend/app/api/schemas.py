@@ -482,6 +482,7 @@ class VacancyStatusReconcileResponse(BaseModel):
     status: str
     processed_vacancies: int = 0
     closed_vacancies: int = 0
+    deleted_vacancies: int = 0
 
 
 class PartnerBenchSourceItem(BaseModel):
