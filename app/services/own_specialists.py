@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -97,12 +98,17 @@ async def _extract_registry_specialist_payload(ollama: Any, pre, raw_text: str) 
         return build_fallback_specialist_item(pre), f"{type(exc).__name__}: {exc}"
 
 
-def _embed_registry_specialist_payload(ollama: Any, specialist: dict[str, Any]) -> tuple[list[float], str | None]:
+async def _embed_registry_specialist_payload(ollama: Any, specialist: dict[str, Any]) -> tuple[list[float], str | None]:
     if str(os.getenv("SKIP_EMBEDDINGS", "")).strip().lower() in ("1", "true", "yes", "on"):
         return [], None
 
     try:
-        return ollama.embed(build_search_text(specialist)), None
+        embedding = ollama.embed(build_search_text(specialist))
+        if inspect.isawaitable(embedding):
+            embedding = await embedding
+        if isinstance(embedding, list):
+            return embedding, None
+        return [], f"unexpected_embedding_result: {type(embedding).__name__}"
     except Exception as exc:
         log.warning("Own specialist embedding failed; saving without embedding: %s", type(exc).__name__)
         return [], f"{type(exc).__name__}: {exc}"
@@ -639,20 +645,41 @@ def _upsert_registry_row(
         )
 
 
-def _mark_registry_row_sync_error(engine, registry_key: str, error: str) -> None:
+def _mark_registry_row_sync_error(
+    engine,
+    registry_key: str,
+    error: str,
+) -> None:
     with engine.begin() as c:
-        c.execute(
+        row = c.execute(
             text(
                 """
                 UPDATE own_specialists_registry
-                SET last_error = :error,
+                SET parse_status = CASE WHEN specialist_id IS NOT NULL THEN 'ok' ELSE parse_status END,
+                    is_active = CASE WHEN specialist_id IS NOT NULL THEN TRUE ELSE is_active END,
+                    last_error = :error,
                     last_synced_at = NOW(),
                     updated_at = NOW()
                 WHERE registry_key = :registry_key
+                RETURNING specialist_id
                 """
             ),
             {"registry_key": registry_key, "error": error[:1000]},
-        )
+        ).mappings().first()
+        specialist_id = str(row["specialist_id"]) if row and row.get("specialist_id") else ""
+        if specialist_id:
+            c.execute(
+                text(
+                    """
+                    UPDATE specialists
+                    SET is_internal = TRUE,
+                        expires_at = NULL,
+                        updated_at = NOW()
+                    WHERE id = :specialist_id
+                    """
+                ),
+                {"specialist_id": specialist_id},
+            )
 
 
 def _load_registry_sync_baseline(engine, source_url: str) -> dict[str, int]:
@@ -717,8 +744,7 @@ def _restore_registry_rows_after_partial_fetch(engine, source_url: str) -> int:
           RETURNING specialist_id
         )
         UPDATE specialists s
-        SET status = 'active',
-            is_internal = TRUE,
+        SET is_internal = TRUE,
             expires_at = NULL,
             updated_at = NOW()
         WHERE s.id IN (SELECT specialist_id FROM restored_registry)
@@ -1112,7 +1138,7 @@ async def sync_own_specialists_registry(
             specialist["is_available"] = resolve_specialist_is_available(specialist, raw_text)
             identity_key = _build_registry_identity_key(source_url, raw_text, specialist, locator)
             status = "active" if specialist["is_available"] else "hired"
-            emb, embedding_warning = _embed_registry_specialist_payload(ollama, specialist)
+            emb, embedding_warning = await _embed_registry_specialist_payload(ollama, specialist)
             if embedding_warning:
                 specialist["embedding_warning"] = embedding_warning
             previous_binding = existing_by_registry_key.get(registry_key) or existing_by_identity_key.get(identity_key)

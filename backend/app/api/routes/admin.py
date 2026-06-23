@@ -37,7 +37,16 @@ from app.use_cases import extraction as extraction_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases.dashboard import load_dashboard_activity
 from app.use_cases.dev_seed import seed_demo_data
-from app.use_cases.jobs import enqueue_own_bench_sync, enqueue_partner_companies_sync, get_job_counts
+from app.use_cases.jobs import (
+    JobRecord,
+    complete_job,
+    enqueue_own_bench_sync,
+    enqueue_partner_companies_sync,
+    execute_job,
+    fail_job,
+    get_job,
+    get_job_counts,
+)
 from app.use_cases.entities import _repair_text_value, list_specialists, list_vacancies
 from app.use_cases.own_bench import get_sync_status
 from app.use_cases.source_trace import list_recent_imports, list_recent_sources
@@ -98,6 +107,39 @@ def _run_async_compatible(coro):
     if sys.platform.startswith("win") and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     return asyncio.run(coro)
+
+
+def _execute_admin_job_inline(engine, job: JobRecord, *, event_prefix: str) -> JobRecord:
+    try:
+        result = execute_job(
+            engine,
+            job,
+            repo=get_repo(),
+            ollama=get_ollama_client(),
+            source_fetcher=get_source_fetcher(),
+        )
+        complete_job(engine, job.id, result)
+        refreshed = get_job(engine, job.id) or replace(job, status="completed", result=result, error=None)
+        write_audit_event(
+            engine,
+            event_type=f"{event_prefix}.completed_inline",
+            entity_type="job",
+            entity_id=job.id,
+            payload={"kind": job.kind, "result": result},
+        )
+        return refreshed
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        fail_job(engine, job.id, error=error, retryable=False)
+        refreshed = get_job(engine, job.id) or replace(job, status="failed", error=error)
+        write_audit_event(
+            engine,
+            event_type=f"{event_prefix}.failed_inline",
+            entity_type="job",
+            entity_id=job.id,
+            payload={"kind": job.kind, "error": error},
+        )
+        return refreshed
 
 
 def _normalize_vacancy_text(value: object) -> str:
@@ -738,12 +780,13 @@ def run_own_bench_sync() -> ImportJobAcceptedResponse:
     if not source_url:
         raise HTTPException(status_code=400, detail="own_bench_source_url_not_configured")
     job = enqueue_own_bench_sync(engine, source_url=source_url, reason="manual_api")
+    job = _execute_admin_job_inline(engine, job, event_prefix="own_bench_sync")
     write_audit_event(
         engine,
-        event_type="own_bench_sync.enqueued",
+        event_type="own_bench_sync.manual_api",
         entity_type="job",
         entity_id=job.id,
-        payload={"source_url": source_url},
+        payload={"source_url": source_url, "status": job.status, "error": job.error},
     )
     return ImportJobAcceptedResponse(job_id=job.id, status=job.status)
 
@@ -761,12 +804,13 @@ def run_partner_sync() -> ImportJobAcceptedResponse:
         raise HTTPException(status_code=400, detail="partner_companies_source_url_not_configured")
     source_urls = get_json_list_setting(engine, PARTNER_BENCH_SOURCE_URLS_KEY)
     job = enqueue_partner_companies_sync(engine, source_url=source_url, source_urls=source_urls, reason="manual_api")
+    job = _execute_admin_job_inline(engine, job, event_prefix="partner_sync")
     write_audit_event(
         engine,
-        event_type="partner_sync.enqueued",
+        event_type="partner_sync.manual_api",
         entity_type="job",
         entity_id=job.id,
-        payload={"source_url": source_url, "source_urls_count": len(source_urls)},
+        payload={"source_url": source_url, "source_urls_count": len(source_urls), "status": job.status, "error": job.error},
     )
     return ImportJobAcceptedResponse(job_id=job.id, status=job.status)
 
@@ -985,9 +1029,13 @@ def refresh_full(background_tasks: BackgroundTasks, limit: int = FULL_REFRESH_LI
     try:
         source_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
         if source_url:
-            own_bench_job_id = enqueue_own_bench_sync(engine, source_url=source_url, reason="full_refresh").id
+            own_bench_job = enqueue_own_bench_sync(engine, source_url=source_url, reason="full_refresh")
+            own_bench_job = _execute_admin_job_inline(engine, own_bench_job, event_prefix="own_bench_sync")
+            own_bench_job_id = own_bench_job.id
+            if own_bench_job.status != "completed":
+                errors.append(f"own_bench_sync_failed: {own_bench_job.error or own_bench_job.status}")
     except Exception as exc:
-        errors.append(f"own_bench_sync_enqueue_failed: {exc}")
+        errors.append(f"own_bench_sync_failed: {exc}")
 
     try:
         source_url = get_effective_setting(
@@ -998,9 +1046,18 @@ def refresh_full(background_tasks: BackgroundTasks, limit: int = FULL_REFRESH_LI
         )
         source_urls = get_json_list_setting(engine, PARTNER_BENCH_SOURCE_URLS_KEY)
         if source_url:
-            partner_sync_job_id = enqueue_partner_companies_sync(engine, source_url=source_url, source_urls=source_urls, reason="full_refresh").id
+            partner_sync_job = enqueue_partner_companies_sync(
+                engine,
+                source_url=source_url,
+                source_urls=source_urls,
+                reason="full_refresh",
+            )
+            partner_sync_job = _execute_admin_job_inline(engine, partner_sync_job, event_prefix="partner_sync")
+            partner_sync_job_id = partner_sync_job.id
+            if partner_sync_job.status != "completed":
+                errors.append(f"partner_sync_failed: {partner_sync_job.error or partner_sync_job.status}")
     except Exception as exc:
-        errors.append(f"partner_sync_enqueue_failed: {exc}")
+        errors.append(f"partner_sync_failed: {exc}")
 
     background_tasks.add_task(_run_full_refresh_background, limit)
 

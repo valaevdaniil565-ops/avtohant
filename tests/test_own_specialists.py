@@ -3,6 +3,7 @@ import pytest
 from app.services.own_specialists import (
     _build_registry_identity_key,
     _build_registry_source_meta,
+    _embed_registry_specialist_payload,
     _extract_registry_specialist_name,
     _extract_registry_specialist_payload,
     _is_suspicious_partial_registry_fetch,
@@ -182,6 +183,21 @@ async def test_extract_registry_specialist_payload_falls_back_when_llm_is_down()
     assert warning == "RuntimeError: ollama unavailable"
     assert specialist["role"] == "Java"
     assert "Java" in specialist["stack"]
+
+
+@pytest.mark.anyio
+async def test_embed_registry_specialist_payload_accepts_async_embed_client():
+    class AsyncEmbedOllama:
+        async def embed(self, *args, **kwargs):
+            return [0.1, 0.2, 0.3]
+
+    embedding, warning = await _embed_registry_specialist_payload(
+        AsyncEmbedOllama(),
+        {"role": "QA", "stack": ["Manual"]},
+    )
+
+    assert embedding == [0.1, 0.2, 0.3]
+    assert warning is None
 
 
 def test_unavailable_own_bench_row_is_not_available_for_matching():

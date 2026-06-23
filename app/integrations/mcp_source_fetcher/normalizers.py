@@ -8,6 +8,7 @@ import zipfile
 from typing import cast
 from xml.etree import ElementTree as ET
 
+import openpyxl.reader.excel as openpyxl_excel
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
@@ -180,8 +181,34 @@ def xlsx_bytes_to_items(data: bytes, source_url: str, *, max_items: int = 200) -
     return items
 
 
+def _strip_xlsx_cell_style_refs(data: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+        for info in src.infolist():
+            payload = src.read(info.filename)
+            if info.filename.startswith("xl/worksheets/") and info.filename.endswith(".xml"):
+                payload = re.sub(rb'\s+s="\d+"', b"", payload)
+                payload = re.sub(rb'\s+style="\d+"', b"", payload)
+            dst.writestr(info, payload)
+    return out.getvalue()
+
+
+def _load_xlsx_workbook(data: bytes):
+    try:
+        return load_workbook(io.BytesIO(data), read_only=False, data_only=True)
+    except ValueError as exc:
+        if "stylesheet" not in str(exc).lower():
+            raise
+        original_apply_stylesheet = openpyxl_excel.apply_stylesheet
+        try:
+            openpyxl_excel.apply_stylesheet = lambda archive, wb: None
+            return load_workbook(io.BytesIO(_strip_xlsx_cell_style_refs(data)), read_only=False, data_only=True)
+        finally:
+            openpyxl_excel.apply_stylesheet = original_apply_stylesheet
+
+
 def xlsx_bytes_to_items_with_summary(data: bytes, source_url: str, *, max_items: int = 200) -> tuple[list[NormalizedItem], dict[str, object]]:
-    wb = load_workbook(io.BytesIO(data), read_only=False, data_only=True)
+    wb = _load_xlsx_workbook(data)
     items: list[NormalizedItem] = []
     sheet_summaries: list[dict[str, object]] = []
     for ws in wb.worksheets:

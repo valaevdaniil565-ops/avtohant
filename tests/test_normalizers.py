@@ -1,4 +1,11 @@
-from app.integrations.mcp_source_fetcher.normalizers import normalize_table_rows, normalize_table_rows_with_summary
+import io
+import zipfile
+
+from app.integrations.mcp_source_fetcher.normalizers import (
+    _strip_xlsx_cell_style_refs,
+    normalize_table_rows,
+    normalize_table_rows_with_summary,
+)
 
 
 def test_normalize_table_rows_row_wise():
@@ -12,6 +19,25 @@ def test_normalize_table_rows_row_wise():
     assert len(items) == 2
     assert "Role: Backend Python" in items[0].text
     assert items[0].row_index == 2
+
+
+def test_strip_xlsx_cell_style_refs_keeps_sheet_data_and_hidden_rows():
+    source = io.BytesIO()
+    with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet><cols><col min="1" max="1" style="99"/></cols>'
+            '<sheetData><row r="1" hidden="1"><c r="A1" s="42"><v>ok</v></c></row></sheetData></worksheet>',
+        )
+
+    cleaned = _strip_xlsx_cell_style_refs(source.getvalue())
+
+    with zipfile.ZipFile(io.BytesIO(cleaned)) as zf:
+        xml = zf.read("xl/worksheets/sheet1.xml")
+    assert b's="42"' not in xml
+    assert b'style="99"' not in xml
+    assert b'hidden="1"' in xml
+    assert b"<v>ok</v>" in xml
 
 
 def test_normalize_table_rows_detects_header_below_banner_and_structures_bench_row():
