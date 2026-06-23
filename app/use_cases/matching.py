@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from app.integrations.mcp_source_fetcher.client import MCPSourceFetcherClient
 from app.services.match_catalog import detect_primary_catalog_profile
+from app.services.vacancy_lifecycle import VACANCY_TTL_BUSINESS_DAYS
 
 MATCH_THRESHOLD = 0.55
 OWN_BENCH_MATCH_THRESHOLD = 0.45
@@ -61,11 +62,57 @@ def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
         f"))"
     )
     explicit_deadline_condition = (
-        f"{text_haystack} ~ '(deadline|дедлайн|при[её]м заявок|при[её]м до|до[[:space:]]+[0-9]{{1,2}}[./][0-9]{{1,2}})'"
+        f"{text_haystack} ~* '(deadline|дедлайн|при[её]м заявок|при[её]м до|до)[^0-9]{{0,24}}[0-9]{{1,2}}[./][0-9]{{1,2}}'"
     )
+    published_at_sql = f"""
+      COALESCE(
+        (
+          SELECT COALESCE(
+            raw.message_date,
+            NULLIF(src.source_meta ->> 'message_date', '')::timestamptz
+          )
+          FROM sources src
+          LEFT JOIN tg_messages_raw raw
+            ON raw.message_url = src.message_url
+            OR (
+              raw.channel_id = src.channel_id
+              AND (src.source_meta ->> 'raw_message_id') = CAST(raw.message_id AS text)
+            )
+          WHERE src.entity_type='vacancy'
+            AND src.entity_id={vacancy_alias}.id
+          ORDER BY
+            COALESCE(
+              raw.message_date,
+              NULLIF(src.source_meta ->> 'message_date', '')::timestamptz
+            ) DESC NULLS LAST,
+            src.created_at DESC
+          LIMIT 1
+        ),
+        {vacancy_alias}.created_at,
+        {vacancy_alias}.updated_at,
+        NOW()
+      )
+    """
+    business_ttl_condition = f"""
+      (
+        SELECT COUNT(*)
+        FROM generate_series(
+          ({published_at_sql} AT TIME ZONE 'Europe/Moscow')::date + INTERVAL '1 day',
+          (NOW() AT TIME ZONE 'Europe/Moscow')::date,
+          INTERVAL '1 day'
+        ) AS business_day(day_value)
+        WHERE EXTRACT(ISODOW FROM business_day.day_value) BETWEEN 1 AND 5
+      ) <= {VACANCY_TTL_BUSINESS_DAYS}
+    """
     return f"""
           {vacancy_alias}.status='active'
-          AND ({vacancy_alias}.expires_at IS NULL OR {vacancy_alias}.expires_at > NOW())
+          AND (
+            ({vacancy_alias}.expires_at > NOW() AND ({explicit_deadline_condition} OR {business_ttl_condition}))
+            OR (
+              {vacancy_alias}.expires_at IS NULL
+              AND {business_ttl_condition}
+            )
+          )
           AND {_vacancy_noise_filter_sql(vacancy_alias)}
           AND EXISTS (
             SELECT 1
@@ -78,18 +125,6 @@ def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
                 {source_alias}.source_meta ->> 'source_url',
                 {source_alias}.source_meta ->> 'external_url'
               ) ~* '^https?://'
-          )
-          AND (
-            {explicit_deadline_condition}
-            OR (
-              SELECT COUNT(*)
-              FROM generate_series(
-                (COALESCE({vacancy_alias}.created_at, {vacancy_alias}.updated_at, NOW()) AT TIME ZONE 'Europe/Moscow')::date + INTERVAL '1 day',
-                (NOW() AT TIME ZONE 'Europe/Moscow')::date,
-                INTERVAL '1 day'
-              ) AS business_day(day_value)
-              WHERE EXTRACT(ISODOW FROM business_day.day_value) BETWEEN 1 AND 5
-            ) <= 10
           )
     """
 

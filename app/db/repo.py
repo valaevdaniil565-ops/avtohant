@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
 import re
 from typing import Any, Optional
 
@@ -13,59 +12,12 @@ from sqlalchemy import create_engine, text
 
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
 from app.services.role_catalog import load_role_dictionary, map_role
+from app.services.vacancy_lifecycle import resolve_vacancy_expires_at
 from app.use_cases import matching as matching_use_cases
 
 log = logging.getLogger(__name__)
 
 VECTOR_DIM = 768
-
-_VACANCY_DEADLINE_RE = re.compile(
-    r"(?i)(?:deadline|\u0434\u0435\u0434\u043b\u0430\u0439\u043d|\u043f\u0440\u0438[\u0435\u0451]?\u043c\s+\u0437\u0430\u044f\u0432\u043e\u043a|\u0434\u043e)\D{0,24}(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?"
-)
-
-
-def _default_vacancy_expires_at(*, business_days: int = 10) -> datetime:
-    current = datetime.now(timezone.utc)
-    cursor = current
-    remaining = max(1, business_days)
-    while remaining > 0:
-        cursor += timedelta(days=1)
-        if cursor.weekday() < 5:
-            remaining -= 1
-    return cursor.replace(hour=23, minute=59, second=59, microsecond=0)
-
-
-def _extract_vacancy_deadline(*values: Any) -> datetime | None:
-    text_value = "\n".join(str(value or "") for value in values if value)
-    if not text_value:
-        return None
-    match = _VACANCY_DEADLINE_RE.search(text_value)
-    if not match:
-        return None
-    try:
-        day = int(match.group(1))
-        month = int(match.group(2))
-        raw_year = match.group(3)
-        now = datetime.now(timezone.utc)
-        year = int(raw_year) if raw_year else now.year
-        if year < 100:
-            year += 2000
-        deadline = datetime.combine(datetime(year, month, day, tzinfo=timezone.utc).date(), time(23, 59, 59), tzinfo=timezone.utc)
-        if not raw_year and deadline < now - timedelta(days=1):
-            deadline = deadline.replace(year=deadline.year + 1)
-        return deadline
-    except ValueError:
-        return None
-
-
-def resolve_vacancy_expires_at(data: dict[str, Any], original_text: str) -> datetime:
-    return _extract_vacancy_deadline(
-        original_text,
-        data.get("description"),
-        data.get("deadline"),
-        data.get("due_date"),
-        data.get("expires_at"),
-    ) or _default_vacancy_expires_at()
 
 def generate_synthetic_id(role: str, stack: list[str], grade: Optional[str], rate_hint: Optional[int]) -> str:
     role_n = (role or "").strip().lower()

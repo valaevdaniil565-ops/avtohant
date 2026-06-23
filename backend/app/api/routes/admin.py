@@ -31,6 +31,7 @@ from app.services.app_settings import (
 from app.services.partner_companies import extract_partner_company_sources_from_sheet
 from app.services.audit_log import write_audit_event
 from app.services.own_specialists import ensure_own_specialists_registry_table
+from app.services.vacancy_lifecycle import VACANCY_TTL_BUSINESS_DAYS, resolve_vacancy_expiration_action
 from app.utils.telegram_proxy import get_telegram_requests_proxies
 from app.use_cases import imports as import_use_cases
 from app.use_cases import extraction as extraction_use_cases
@@ -1088,9 +1089,14 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
         SELECT
           v.id,
           v.status,
+          v.description,
           v.original_text,
+          v.created_at,
+          v.updated_at,
+          v.expires_at,
           s.raw_text,
           s.source_url,
+          s.published_at,
           s.source_meta,
           s.raw_entities
         FROM vacancies v
@@ -1103,6 +1109,10 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
               s.source_meta ->> 'source_url',
               s.source_meta ->> 'external_url'
             ) AS source_url,
+            COALESCE(
+              raw.message_date,
+              NULLIF(s.source_meta ->> 'message_date', '')::timestamptz
+            ) AS published_at,
             s.source_meta,
             COALESCE(raw.raw_entities, s.source_meta -> 'raw_entities') AS raw_entities
           FROM sources s
@@ -1134,6 +1144,29 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
             if not should_close:
                 should_close, close_reason = _looks_closed_vacancy(raw_text, row.get("source_meta"), row.get("raw_entities"))
             if not should_close:
+                expired, expire_reason, resolved_expires_at = resolve_vacancy_expiration_action(
+                    created_at=row.get("created_at"),
+                    updated_at=row.get("updated_at"),
+                    expires_at=row.get("expires_at"),
+                    published_at=row.get("published_at"),
+                    original_text=raw_text,
+                    description=row.get("description"),
+                )
+                if resolved_expires_at is not None and row.get("expires_at") != resolved_expires_at:
+                    connection.execute(
+                        text(
+                            """
+                            UPDATE vacancies
+                            SET expires_at = :expires_at
+                            WHERE id = CAST(:vacancy_id AS uuid)
+                            """
+                        ),
+                        {"vacancy_id": str(row["id"]), "expires_at": resolved_expires_at},
+                    )
+                if expired:
+                    should_close = True
+                    close_reason = expire_reason
+            if not should_close:
                 continue
             next_status = "hidden" if str(close_reason or "").startswith("invalid_vacancy:") else "closed"
             connection.execute(
@@ -1155,7 +1188,11 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
         engine,
         event_type="vacancies.reconcile_statuses",
         entity_type="system",
-        payload={"processed_vacancies": processed_vacancies, "closed_vacancies": closed_vacancies},
+        payload={
+            "processed_vacancies": processed_vacancies,
+            "closed_vacancies": closed_vacancies,
+            "vacancy_ttl_business_days": VACANCY_TTL_BUSINESS_DAYS,
+        },
     )
     return VacancyStatusReconcileResponse(
         status="ok",
