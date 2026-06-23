@@ -11,7 +11,9 @@ from typing import Any, Optional
 
 from sqlalchemy import create_engine, text
 
+from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
 from app.services.role_catalog import load_role_dictionary, map_role
+from app.use_cases import matching as matching_use_cases
 
 log = logging.getLogger(__name__)
 
@@ -373,10 +375,12 @@ class Repo:
             )
 
     def search_specialists(self, query_emb: Optional[list[float]], query_text: str, limit: int = 10) -> list[SearchHit]:
+        own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+        visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
         if query_emb and len(query_emb) == VECTOR_DIM:
             emb_json = json.dumps(query_emb)
             q = text(
-                """
+                f"""
                 SELECT
                   s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location,
                   GREATEST(0.0, LEAST(1.0, 1 - (s.embedding <=> CAST(:q AS vector)))) AS sim,
@@ -387,15 +391,14 @@ class Repo:
                     LIMIT 1
                   ) AS url
                 FROM specialists s
-                WHERE s.status='active'
-                  AND (s.expires_at IS NULL OR s.expires_at > NOW())
+                WHERE {visible_specialist_filter}
                   AND s.embedding IS NOT NULL
                 ORDER BY s.embedding <=> CAST(:q AS vector)
                 LIMIT :lim
                 """
             )
             with self.engine.begin() as c:
-                rows = c.execute(q, {"q": emb_json, "lim": limit}).mappings().all()
+                rows = c.execute(q, {"q": emb_json, "lim": limit, "own_url": own_url}).mappings().all()
             return [
                 SearchHit(
                     id=str(r["id"]),
@@ -413,7 +416,7 @@ class Repo:
             ]
 
         q = text(
-            """
+            f"""
             SELECT
               s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location,
               0.0 AS sim,
@@ -424,8 +427,7 @@ class Repo:
                 LIMIT 1
               ) AS url
             FROM specialists s
-            WHERE s.status='active'
-              AND (s.expires_at IS NULL OR s.expires_at > NOW())
+            WHERE {visible_specialist_filter}
               AND (
                 LOWER(s.role) LIKE LOWER(:q)
                 OR LOWER(COALESCE(s.description,'')) LIKE LOWER(:q)
@@ -436,7 +438,7 @@ class Repo:
             """
         )
         with self.engine.begin() as c:
-            rows = c.execute(q, {"q": f"%{query_text[:80]}%", "lim": limit}).mappings().all()
+            rows = c.execute(q, {"q": f"%{query_text[:80]}%", "lim": limit, "own_url": own_url}).mappings().all()
         return [
             SearchHit(
                 id=str(r["id"]),
@@ -588,11 +590,20 @@ class Repo:
 
     def export_rows(self, table: str, only_active: bool) -> tuple[list[str], list[tuple]]:
         where = ""
+        params: dict[str, Any] = {}
         if only_active and table in ("vacancies", "specialists"):
-            where = "WHERE status='active'"
-        q = text(f"SELECT * FROM {table} {where} ORDER BY created_at DESC")
+            if table == "specialists":
+                where = f"WHERE {matching_use_cases._visible_specialist_filter_sql('s')}"
+                table_sql = "specialists s"
+                params["own_url"] = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+            else:
+                where = f"WHERE {matching_use_cases._active_vacancy_filter_sql('v')}"
+                table_sql = "vacancies v"
+        else:
+            table_sql = table
+        q = text(f"SELECT * FROM {table_sql} {where} ORDER BY created_at DESC")
         with self.engine.begin() as c:
-            res = c.execute(q)
+            res = c.execute(q, params)
             cols = list(res.keys())
             rows = res.fetchall()
         return cols, rows
@@ -600,20 +611,23 @@ class Repo:
     def export_sources_rows(self, only_active: bool) -> tuple[list[str], list[tuple]]:
         if not only_active:
             q = text("SELECT * FROM sources ORDER BY created_at DESC")
+            params: dict[str, Any] = {}
         else:
+            own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
             q = text(
-                """
+                f"""
                 SELECT s.*
                 FROM sources s
                 LEFT JOIN vacancies v ON s.entity_type='vacancy' AND s.entity_id=v.id
                 LEFT JOIN specialists sp ON s.entity_type='specialist' AND s.entity_id=sp.id
-                WHERE (v.id IS NOT NULL AND v.status='active')
-                   OR (sp.id IS NOT NULL AND sp.status='active')
+                WHERE (v.id IS NOT NULL AND {matching_use_cases._active_vacancy_filter_sql('v')})
+                   OR (sp.id IS NOT NULL AND {matching_use_cases._visible_specialist_filter_sql('sp')})
                 ORDER BY s.created_at DESC
                 """
             )
+            params = {"own_url": own_url}
         with self.engine.begin() as c:
-            res = c.execute(q)
+            res = c.execute(q, params)
             cols = list(res.keys())
             rows = res.fetchall()
         return cols, rows
@@ -621,19 +635,23 @@ class Repo:
     def export_matches_rows(self, only_active: bool) -> tuple[list[str], list[tuple]]:
         if not only_active:
             q = text("SELECT * FROM matches ORDER BY created_at DESC")
+            params: dict[str, Any] = {}
         else:
+            own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
             q = text(
-                """
+                f"""
                 SELECT m.*
                 FROM matches m
                 JOIN vacancies v ON m.vacancy_id=v.id
                 JOIN specialists s ON m.specialist_id=s.id
-                WHERE v.status='active' AND s.status='active'
+                WHERE {matching_use_cases._active_vacancy_filter_sql('v')}
+                  AND {matching_use_cases._visible_specialist_filter_sql('s')}
                 ORDER BY m.created_at DESC
                 """
             )
+            params = {"own_url": own_url}
         with self.engine.begin() as c:
-            res = c.execute(q)
+            res = c.execute(q, params)
             cols = list(res.keys())
             rows = res.fetchall()
         return cols, rows

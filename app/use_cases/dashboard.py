@@ -5,6 +5,9 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.use_cases import matching as matching_use_cases
+
 
 def _fallback_activity_rows(*, today: date | None = None, days: int = 7) -> list[dict[str, object]]:
     end = today or date.today()
@@ -45,8 +48,11 @@ def dashboard_activity_from_rows(
 
 def load_dashboard_activity(engine, *, days: int = 7) -> dict[str, list[object]]:
     safe_days = max(1, min(int(days or 7), 31))
+    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+    visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
+    active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
     query = text(
-        """
+        f"""
         WITH bounds AS (
           SELECT (NOW() AT TIME ZONE 'Europe/Moscow')::date AS today
         ),
@@ -62,8 +68,7 @@ def load_dashboard_activity(engine, *, days: int = 7) -> dict[str, list[object]]
           SELECT (s.created_at AT TIME ZONE 'Europe/Moscow')::date AS day, COUNT(*) AS cnt
           FROM specialists s
           CROSS JOIN bounds
-          WHERE status = 'active'
-            AND (expires_at IS NULL OR expires_at > NOW())
+          WHERE {visible_specialist_filter}
             AND (s.created_at AT TIME ZONE 'Europe/Moscow')::date >= bounds.today - ((:days - 1) * INTERVAL '1 day')
           GROUP BY (s.created_at AT TIME ZONE 'Europe/Moscow')::date
         ),
@@ -71,8 +76,7 @@ def load_dashboard_activity(engine, *, days: int = 7) -> dict[str, list[object]]
           SELECT (v.created_at AT TIME ZONE 'Europe/Moscow')::date AS day, COUNT(*) AS cnt
           FROM vacancies v
           CROSS JOIN bounds
-          WHERE status = 'active'
-            AND (expires_at IS NULL OR expires_at > NOW())
+          WHERE {active_vacancy_filter}
             AND (v.created_at AT TIME ZONE 'Europe/Moscow')::date >= bounds.today - ((:days - 1) * INTERVAL '1 day')
           GROUP BY (v.created_at AT TIME ZONE 'Europe/Moscow')::date
         )
@@ -88,5 +92,5 @@ def load_dashboard_activity(engine, *, days: int = 7) -> dict[str, list[object]]
         """
     )
     with engine.begin() as connection:
-        rows = [dict(row) for row in connection.execute(query, {"days": safe_days}).mappings().all()]
+        rows = [dict(row) for row in connection.execute(query, {"days": safe_days, "own_url": own_url}).mappings().all()]
     return dashboard_activity_from_rows(rows, days=safe_days)

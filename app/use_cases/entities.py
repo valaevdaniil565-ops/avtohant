@@ -768,15 +768,20 @@ def count_specialists(engine, *, bench_scope: str = "all") -> int:
 
 
 def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:
+    own_url = _resolve_own_bench_url(engine)
     query = text(
         _entity_select("specialists", include_internal=True)
-        + """
+        + f"""
         WHERE e.id = CAST(:entity_id AS uuid)
+          AND {matching_use_cases._visible_specialist_filter_sql('e')}
         LIMIT 1
         """
     )
     with engine.begin() as connection:
-        row = connection.execute(query, {"entity_type": "specialist", "entity_id": specialist_id}).mappings().first()
+        row = connection.execute(
+            query,
+            {"entity_type": "specialist", "entity_id": specialist_id, "own_url": own_url},
+        ).mappings().first()
     if not row:
         return None
     item = _map_entity_role(engine, dict(row))

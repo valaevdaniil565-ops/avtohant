@@ -306,36 +306,35 @@ def _parse_embedding_text(value: object) -> list[float]:
 
 
 def _load_counts(engine) -> dict[str, int]:
+    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+    visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
+    active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
     query = text(
-        """
+        f"""
         SELECT
           (
             SELECT COUNT(*)
-            FROM vacancies
-            WHERE status = 'active'
-              AND (expires_at IS NULL OR expires_at > NOW())
+            FROM vacancies v
+            WHERE {active_vacancy_filter}
           ) AS vacancies,
           (
             SELECT COUNT(*)
-            FROM specialists
-            WHERE status = 'active'
-              AND (expires_at IS NULL OR expires_at > NOW())
+            FROM specialists s
+            WHERE {visible_specialist_filter}
           ) AS specialists,
           (
             SELECT COUNT(*)
             FROM matches m
             JOIN vacancies v ON v.id = m.vacancy_id
             JOIN specialists s ON s.id = m.specialist_id
-            WHERE v.status = 'active'
-              AND s.status = 'active'
-              AND (v.expires_at IS NULL OR v.expires_at > NOW())
-              AND (s.expires_at IS NULL OR s.expires_at > NOW())
+            WHERE {active_vacancy_filter}
+              AND {visible_specialist_filter}
           ) AS matches,
           (SELECT COUNT(*) FROM sources) AS sources
         """
     )
     with engine.begin() as connection:
-        row = connection.execute(query).mappings().first()
+        row = connection.execute(query, {"own_url": own_url}).mappings().first()
     return {
         "vacancies": int(row["vacancies"] or 0),
         "specialists": int(row["specialists"] or 0),
@@ -415,7 +414,24 @@ def _select_matching_candidates(
 
 
 def _prune_stale_matches(engine) -> int:
-    return 0
+    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+    visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
+    active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
+    query = text(
+        f"""
+        DELETE FROM matches m
+        USING vacancies v, specialists s
+        WHERE v.id = m.vacancy_id
+          AND s.id = m.specialist_id
+          AND (
+            NOT ({active_vacancy_filter})
+            OR NOT ({visible_specialist_filter})
+          )
+        """
+    )
+    with engine.begin() as connection:
+        result = connection.execute(query, {"own_url": own_url})
+    return int(result.rowcount or 0)
 
 
 def _dedupe_match_rows(engine) -> int:

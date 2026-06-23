@@ -16,13 +16,17 @@ def test_own_bench_match_threshold_is_lower_than_partner_threshold():
     assert not matching_use_cases.passes_match_threshold(partner_hit)
 
 
-def test_own_bench_condition_uses_active_registry_without_url_filter():
+def test_own_bench_condition_uses_valid_active_registry_without_url_filter():
     condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="s")
 
     assert "own_specialists_registry" in condition
     assert "reg.is_active = TRUE" in condition
+    assert "parse_status" in condition
+    assert "resume_url" in condition
+    assert "cv_url" in condition
+    assert "blocked_reg.is_active = FALSE" in condition
+    assert "on[[:space:]]+project" in condition
     assert "own_url" not in condition
-    assert "source_url" not in condition
 
 
 def test_active_vacancy_filter_excludes_obvious_chat_noise():

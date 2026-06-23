@@ -94,15 +94,69 @@ def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
     """
 
 
+def _own_bench_registry_has_cv_sql(registry_alias: str = "reg") -> str:
+    payload = f"{registry_alias}.parsed_payload"
+    return f"""
+          (
+            COALESCE({registry_alias}.raw_text, '') ~* 'https?://'
+            OR COALESCE({payload} ->> 'resume_url', '') ~* '^https?://'
+            OR COALESCE({payload} ->> 'cv_url', '') ~* '^https?://'
+            OR COALESCE({payload} ->> 'portfolio_url', '') ~* '^https?://'
+            OR COALESCE(({payload} -> 'source_urls')::text, '') ~* 'https?://'
+          )
+    """
+
+
+def _own_bench_registry_available_sql(registry_alias: str = "reg") -> str:
+    haystack = (
+        f"CONCAT_WS(' ', "
+        f"COALESCE({registry_alias}.raw_text, ''), "
+        f"COALESCE({registry_alias}.parsed_payload::text, '')"
+        f")"
+    )
+    unavailable_pattern = (
+        "(\u043d\u0430[[:space:]]+\u043f\u0440\u043e\u0435\u043a\u0442\u0435|"
+        "\u0437\u0430\u043d\u044f\u0442|"
+        "\u043d\u0435[[:space:]]+\u043d\u0430[[:space:]]+\u0431\u0435\u043d\u0447\u0435|"
+        "\u043d\u0435[[:space:]]+\u0438\u0449\u0435\u0442|"
+        "\u043d\u0435\u0430\u043a\u0442\u0443\u0430\u043b|"
+        "on[[:space:]]+project|unavailable|engaged|allocated|billable|inactive|hidden)"
+    )
+    return f"NOT ({haystack} ~* '{unavailable_pattern}')"
+
+
+def _valid_own_bench_registry_condition_sql(specialist_alias: str = "s") -> str:
+    return f"""
+          EXISTS (
+            SELECT 1
+            FROM own_specialists_registry reg
+            WHERE reg.specialist_id = {specialist_alias}.id
+              AND reg.is_active = TRUE
+              AND COALESCE(reg.parse_status, '') = 'ok'
+              AND {_own_bench_registry_has_cv_sql("reg")}
+              AND {_own_bench_registry_available_sql("reg")}
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM own_specialists_registry blocked_reg
+            WHERE blocked_reg.specialist_id = {specialist_alias}.id
+              AND blocked_reg.is_active = FALSE
+          )
+    """
+
+
 def _visible_specialist_filter_sql(specialist_alias: str = "s") -> str:
+    valid_own_bench_condition = _valid_own_bench_registry_condition_sql(specialist_alias)
     return f"""
           {specialist_alias}.status='active'
           AND ({specialist_alias}.expires_at IS NULL OR {specialist_alias}.expires_at > NOW())
-          AND NOT EXISTS (
-            SELECT 1
-            FROM own_specialists_registry hidden_reg
-            WHERE hidden_reg.specialist_id = {specialist_alias}.id
-              AND hidden_reg.is_active = FALSE
+          AND (
+            NOT EXISTS (
+              SELECT 1
+              FROM own_specialists_registry any_own_reg
+              WHERE any_own_reg.specialist_id = {specialist_alias}.id
+            )
+            OR ({valid_own_bench_condition})
           )
           AND (
             COALESCE(CAST(:own_url AS text), '') = ''
@@ -117,12 +171,7 @@ def _visible_specialist_filter_sql(specialist_alias: str = "s") -> str:
                   hidden_own_src.source_meta ->> 'source_url',
                   hidden_own_src.source_meta ->> 'external_url'
                 ) = CAST(:own_url AS text)
-                AND NOT EXISTS (
-                  SELECT 1
-                  FROM own_specialists_registry active_reg
-                  WHERE active_reg.specialist_id = {specialist_alias}.id
-                    AND active_reg.is_active = TRUE
-                )
+                AND NOT ({valid_own_bench_condition})
             )
           )
     """
@@ -131,11 +180,7 @@ def _visible_specialist_filter_sql(specialist_alias: str = "s") -> str:
 def _own_bench_specialist_condition_sql(*, include_own_url: bool = True, specialist_alias: str = "s") -> str:
     return f"""
           (
-            EXISTS(
-              SELECT 1 FROM own_specialists_registry reg
-              WHERE reg.specialist_id = {specialist_alias}.id
-                AND reg.is_active = TRUE
-            )
+            {_valid_own_bench_registry_condition_sql(specialist_alias)}
           )
     """
 

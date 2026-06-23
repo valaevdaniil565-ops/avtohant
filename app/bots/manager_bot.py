@@ -1194,11 +1194,14 @@ def _merge_specialist_hits(*groups: list[dict]) -> list[dict]:
 
 def search_specialists(engine, query_emb: Optional[list[float]], query_text: str, k: int, *, own_bench_url: Optional[str] = None) -> list[dict]:
     own_url = (own_bench_url or "").strip()
+    visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
+    own_bench_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="s")
+
     def _search_active_own_bench_specialists(limit: int) -> list[dict]:
         if not own_url:
             return []
         sql = text(
-            """
+            f"""
             SELECT
               s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.is_internal,
               0.0 AS sim,
@@ -1217,14 +1220,8 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
               ) AS source_display,
               TRUE AS is_own_bench_source
             FROM specialists s
-            WHERE s.status='active'
-              AND (s.expires_at IS NULL OR s.expires_at > NOW())
-              AND EXISTS(
-                SELECT 1 FROM own_specialists_registry reg
-                WHERE reg.specialist_id = s.id
-                  AND reg.is_active = TRUE
-                  AND COALESCE(reg.source_url, '') = :own_url
-              )
+            WHERE {visible_specialist_filter}
+              AND {own_bench_condition}
             ORDER BY s.updated_at DESC
             LIMIT :k
             """
@@ -1236,7 +1233,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
     if query_emb and len(query_emb) == VECTOR_DIM:
         qv = _vector_str(query_emb)
         sql = text(
-            """
+            f"""
             SELECT
               s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.is_internal,
               GREATEST(0.0, LEAST(1.0, 1 - (s.embedding <=> CAST(:q AS vector)))) AS sim,
@@ -1253,18 +1250,9 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
                 ORDER BY created_at DESC
                 LIMIT 1
               ) AS source_display,
-              CASE
-                WHEN :own_url = '' THEN FALSE
-                ELSE EXISTS(
-                  SELECT 1 FROM own_specialists_registry reg
-                  WHERE reg.specialist_id = s.id
-                    AND reg.is_active = TRUE
-                    AND COALESCE(reg.source_url, '') = :own_url
-                )
-              END AS is_own_bench_source
+              {own_bench_condition} AS is_own_bench_source
             FROM specialists s
-            WHERE s.status='active'
-              AND (s.expires_at IS NULL OR s.expires_at > NOW())
+            WHERE {visible_specialist_filter}
               AND s.embedding IS NOT NULL
             ORDER BY s.embedding <=> CAST(:q AS vector)
             LIMIT :k
@@ -1277,7 +1265,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
         return _merge_specialist_hits(vector_hits, own_hits)
 
     sql = text(
-        """
+        f"""
         SELECT
           s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.is_internal,
           0.0 AS sim,
@@ -1294,18 +1282,9 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
             ORDER BY created_at DESC
             LIMIT 1
           ) AS source_display,
-          CASE
-            WHEN :own_url = '' THEN FALSE
-            ELSE EXISTS(
-              SELECT 1 FROM own_specialists_registry reg
-              WHERE reg.specialist_id = s.id
-                AND reg.is_active = TRUE
-                AND COALESCE(reg.source_url, '') = :own_url
-            )
-          END AS is_own_bench_source
+          {own_bench_condition} AS is_own_bench_source
         FROM specialists s
-        WHERE s.status='active'
-          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+        WHERE {visible_specialist_filter}
           AND (
             LOWER(s.role) LIKE LOWER(:q)
             OR LOWER(COALESCE(s.description,'')) LIKE LOWER(:q)
