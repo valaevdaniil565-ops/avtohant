@@ -2037,7 +2037,7 @@ def search_vacancies(engine, query_emb: Optional[list[float]], query_text: str, 
         return [_hydrate_match_entity(dict(row), entity_type="vacancy") for row in rows]
 
     sql = text(
-        """
+        f"""
         SELECT
           v.id, v.role, v.stack::text AS stack, v.grade, v.rate_min, v.rate_max, v.currency, v.location, v.description, v.original_text,
           0.0 AS sim,
