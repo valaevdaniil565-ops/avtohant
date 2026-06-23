@@ -1005,12 +1005,19 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
           v.status,
           v.original_text,
           s.raw_text,
+          s.source_url,
           s.source_meta,
           s.raw_entities
         FROM vacancies v
         LEFT JOIN LATERAL (
           SELECT
             s.raw_text,
+            COALESCE(
+              s.message_url,
+              s.external_url,
+              s.source_meta ->> 'source_url',
+              s.source_meta ->> 'external_url'
+            ) AS source_url,
             s.source_meta,
             COALESCE(raw.raw_entities, s.source_meta -> 'raw_entities') AS raw_entities
           FROM sources s
@@ -1036,7 +1043,11 @@ def reconcile_vacancy_statuses(limit: int = 2000) -> VacancyStatusReconcileRespo
         for row in rows:
             processed_vacancies += 1
             raw_text = row.get("raw_text") or row.get("original_text") or ""
-            should_close, close_reason = _looks_closed_vacancy(raw_text, row.get("source_meta"), row.get("raw_entities"))
+            source_url = str(row.get("source_url") or "").strip()
+            should_close = not bool(re.search(r"https?://", source_url, flags=re.IGNORECASE))
+            close_reason = "invalid_vacancy:no_source_link" if should_close else ""
+            if not should_close:
+                should_close, close_reason = _looks_closed_vacancy(raw_text, row.get("source_meta"), row.get("raw_entities"))
             if not should_close:
                 continue
             next_status = "hidden" if str(close_reason or "").startswith("invalid_vacancy:") else "closed"

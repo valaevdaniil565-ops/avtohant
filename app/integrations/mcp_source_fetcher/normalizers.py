@@ -185,6 +185,8 @@ def xlsx_bytes_to_items_with_summary(data: bytes, source_url: str, *, max_items:
     items: list[NormalizedItem] = []
     sheet_summaries: list[dict[str, object]] = []
     for ws in wb.worksheets:
+        if getattr(ws, "sheet_state", "visible") != "visible":
+            continue
         rows: list[list[str]] = []
         for row_idx in range(1, ws.max_row + 1):
             if bool(ws.row_dimensions[row_idx].hidden):

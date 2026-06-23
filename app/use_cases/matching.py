@@ -53,19 +53,78 @@ def _vacancy_noise_filter_sql(vacancy_alias: str = "v") -> str:
 
 
 def _active_vacancy_filter_sql(vacancy_alias: str = "v") -> str:
+    source_alias = f"{vacancy_alias}_src"
+    text_haystack = (
+        f"LOWER(CONCAT_WS(' ', "
+        f"COALESCE({vacancy_alias}.description, ''), "
+        f"COALESCE({vacancy_alias}.original_text, '')"
+        f"))"
+    )
+    explicit_deadline_condition = (
+        f"{text_haystack} ~ '(deadline|дедлайн|при[её]м заявок|при[её]м до|до[[:space:]]+[0-9]{{1,2}}[./][0-9]{{1,2}})'"
+    )
     return f"""
           {vacancy_alias}.status='active'
           AND ({vacancy_alias}.expires_at IS NULL OR {vacancy_alias}.expires_at > NOW())
           AND {_vacancy_noise_filter_sql(vacancy_alias)}
+          AND EXISTS (
+            SELECT 1
+            FROM sources {source_alias}
+            WHERE {source_alias}.entity_type='vacancy'
+              AND {source_alias}.entity_id={vacancy_alias}.id
+              AND COALESCE(
+                {source_alias}.message_url,
+                {source_alias}.external_url,
+                {source_alias}.source_meta ->> 'source_url',
+                {source_alias}.source_meta ->> 'external_url'
+              ) ~* '^https?://'
+          )
           AND (
-            SELECT COUNT(*)
-            FROM generate_series(
-              (COALESCE({vacancy_alias}.created_at, {vacancy_alias}.updated_at, NOW()) AT TIME ZONE 'Europe/Moscow')::date + INTERVAL '1 day',
-              (NOW() AT TIME ZONE 'Europe/Moscow')::date,
-              INTERVAL '1 day'
-            ) AS business_day(day_value)
-            WHERE EXTRACT(ISODOW FROM business_day.day_value) BETWEEN 1 AND 5
-          ) <= 10
+            {explicit_deadline_condition}
+            OR (
+              SELECT COUNT(*)
+              FROM generate_series(
+                (COALESCE({vacancy_alias}.created_at, {vacancy_alias}.updated_at, NOW()) AT TIME ZONE 'Europe/Moscow')::date + INTERVAL '1 day',
+                (NOW() AT TIME ZONE 'Europe/Moscow')::date,
+                INTERVAL '1 day'
+              ) AS business_day(day_value)
+              WHERE EXTRACT(ISODOW FROM business_day.day_value) BETWEEN 1 AND 5
+            ) <= 10
+          )
+    """
+
+
+def _visible_specialist_filter_sql(specialist_alias: str = "s") -> str:
+    return f"""
+          {specialist_alias}.status='active'
+          AND ({specialist_alias}.expires_at IS NULL OR {specialist_alias}.expires_at > NOW())
+          AND NOT EXISTS (
+            SELECT 1
+            FROM own_specialists_registry hidden_reg
+            WHERE hidden_reg.specialist_id = {specialist_alias}.id
+              AND hidden_reg.is_active = FALSE
+          )
+          AND (
+            COALESCE(CAST(:own_url AS text), '') = ''
+            OR NOT EXISTS (
+              SELECT 1
+              FROM sources hidden_own_src
+              WHERE hidden_own_src.entity_type='specialist'
+                AND hidden_own_src.entity_id = {specialist_alias}.id
+                AND COALESCE(
+                  hidden_own_src.external_url,
+                  hidden_own_src.message_url,
+                  hidden_own_src.source_meta ->> 'source_url',
+                  hidden_own_src.source_meta ->> 'external_url'
+                ) = CAST(:own_url AS text)
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM own_specialists_registry active_reg
+                  WHERE active_reg.specialist_id = {specialist_alias}.id
+                    AND active_reg.is_active = TRUE
+                )
+            )
+          )
     """
 
 
@@ -1847,8 +1906,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
               ) AS source_meta,
               TRUE AS is_own_bench_source
             FROM specialists s
-            WHERE s.status='active'
-              AND (s.expires_at IS NULL OR s.expires_at > NOW())
+            WHERE {_visible_specialist_filter_sql("s")}
               AND {own_bench_condition}
             ORDER BY s.updated_at DESC
             LIMIT :limit
@@ -1886,8 +1944,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
               ) AS source_meta,
               {own_bench_condition} AS is_own_bench_source
             FROM specialists s
-            WHERE s.status='active'
-              AND (s.expires_at IS NULL OR s.expires_at > NOW())
+            WHERE {_visible_specialist_filter_sql("s")}
               AND s.embedding IS NOT NULL
             ORDER BY s.embedding <=> CAST(:q AS vector)
             LIMIT :limit
@@ -1928,8 +1985,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
           ) AS source_meta,
           {own_bench_condition} AS is_own_bench_source
         FROM specialists s
-        WHERE s.status='active'
-          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+        WHERE {_visible_specialist_filter_sql("s")}
         ORDER BY s.updated_at DESC
         LIMIT :limit
         """
@@ -2416,8 +2472,7 @@ def find_active_specialist_for_manual_text(
           ) AS source_meta,
           {own_bench_condition} AS is_own_bench_source
         FROM specialists s
-        WHERE s.status='active'
-          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+        WHERE {_visible_specialist_filter_sql("s")}
         ORDER BY s.updated_at DESC
         LIMIT :candidate_limit
         """
@@ -2498,8 +2553,7 @@ def list_stored_specialist_matches_for_vacancy(
         FROM matches m
         JOIN specialists s ON s.id = m.specialist_id
         WHERE m.vacancy_id = CAST(:vacancy_id AS uuid)
-          AND s.status='active'
-          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+          AND {_visible_specialist_filter_sql("s")}
           {scope_filter}
         ORDER BY m.rank ASC, m.similarity_score DESC, m.created_at DESC
         LIMIT :limit
@@ -2775,8 +2829,7 @@ def list_recent_matches(
         LEFT JOIN specialists s ON s.id = m.specialist_id
         WHERE COALESCE(m.hr_feedback, '') NOT IN ('approved', 'rejected')
           AND {_active_vacancy_filter_sql("v")}
-          AND s.status='active'
-          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+          AND {_visible_specialist_filter_sql("s")}
           {scope_filter}
         ORDER BY m.created_at DESC, m.similarity_score DESC, m.rank ASC
         LIMIT :raw_limit
@@ -2901,8 +2954,7 @@ def list_active_specialists_for_matching(
           ) AS source_meta,
           {own_bench_condition} AS is_own_bench_source
         FROM specialists s
-        WHERE s.status='active'
-          AND (s.expires_at IS NULL OR s.expires_at > NOW())
+        WHERE {_visible_specialist_filter_sql("s")}
           {scope_filter}
         ORDER BY s.updated_at DESC
         """

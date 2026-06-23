@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
+from datetime import datetime, time, timedelta, timezone
 import re
 from typing import Any, Optional
 
@@ -15,6 +16,54 @@ from app.services.role_catalog import load_role_dictionary, map_role
 log = logging.getLogger(__name__)
 
 VECTOR_DIM = 768
+
+_VACANCY_DEADLINE_RE = re.compile(
+    r"(?i)(?:deadline|\u0434\u0435\u0434\u043b\u0430\u0439\u043d|\u043f\u0440\u0438[\u0435\u0451]?\u043c\s+\u0437\u0430\u044f\u0432\u043e\u043a|\u0434\u043e)\D{0,24}(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?"
+)
+
+
+def _default_vacancy_expires_at(*, business_days: int = 10) -> datetime:
+    current = datetime.now(timezone.utc)
+    cursor = current
+    remaining = max(1, business_days)
+    while remaining > 0:
+        cursor += timedelta(days=1)
+        if cursor.weekday() < 5:
+            remaining -= 1
+    return cursor.replace(hour=23, minute=59, second=59, microsecond=0)
+
+
+def _extract_vacancy_deadline(*values: Any) -> datetime | None:
+    text_value = "\n".join(str(value or "") for value in values if value)
+    if not text_value:
+        return None
+    match = _VACANCY_DEADLINE_RE.search(text_value)
+    if not match:
+        return None
+    try:
+        day = int(match.group(1))
+        month = int(match.group(2))
+        raw_year = match.group(3)
+        now = datetime.now(timezone.utc)
+        year = int(raw_year) if raw_year else now.year
+        if year < 100:
+            year += 2000
+        deadline = datetime.combine(datetime(year, month, day, tzinfo=timezone.utc).date(), time(23, 59, 59), tzinfo=timezone.utc)
+        if not raw_year and deadline < now - timedelta(days=1):
+            deadline = deadline.replace(year=deadline.year + 1)
+        return deadline
+    except ValueError:
+        return None
+
+
+def resolve_vacancy_expires_at(data: dict[str, Any], original_text: str) -> datetime:
+    return _extract_vacancy_deadline(
+        original_text,
+        data.get("description"),
+        data.get("deadline"),
+        data.get("due_date"),
+        data.get("expires_at"),
+    ) or _default_vacancy_expires_at()
 
 def generate_synthetic_id(role: str, stack: list[str], grade: Optional[str], rate_hint: Optional[int]) -> str:
     role_n = (role or "").strip().lower()
@@ -116,6 +165,7 @@ class Repo:
             exp = data.get("experience_years_min")
         rate_hint = data.get("rate_min") or data.get("rate_max")
         syn = generate_synthetic_id(role, stack, grade, rate_hint)
+        expires_at = resolve_vacancy_expires_at(data, original_text)
 
         emb_json = json.dumps(embedding) if embedding and len(embedding) == VECTOR_DIM else None
         if embedding and len(embedding) != VECTOR_DIM:
@@ -134,7 +184,7 @@ class Repo:
               CAST(:desc AS text), CAST(:orig AS text),
               CASE WHEN CAST(:emb AS text) IS NULL THEN NULL ELSE CAST(CAST(:emb AS text) AS vector) END,
               CAST(:status AS varchar),
-              NOW() + (:expires_days || ' days')::interval,
+              :expires_at,
               CAST(:close_reason AS text),
               CASE WHEN CAST(:status AS varchar)='closed' THEN NOW() ELSE NULL END
             )
@@ -160,7 +210,7 @@ class Repo:
                   original_text = COALESCE(NULLIF(EXCLUDED.original_text, ''), vacancies.original_text),
                   embedding = COALESCE(EXCLUDED.embedding, vacancies.embedding),
                   status = COALESCE(EXCLUDED.status, vacancies.status),
-                  expires_at = NOW() + (:expires_days || ' days')::interval,
+                  expires_at = EXCLUDED.expires_at,
                   close_reason = COALESCE(NULLIF(EXCLUDED.close_reason, ''), vacancies.close_reason),
                   closed_at = CASE
                     WHEN COALESCE(EXCLUDED.status, vacancies.status) = 'closed' THEN NOW()
@@ -188,7 +238,7 @@ class Repo:
                     "orig": original_text,
                     "emb": emb_json,
                     "status": status,
-                    "expires_days": expires_days,
+                    "expires_at": expires_at,
                     "close_reason": data.get("close_reason"),
                 },
             ).scalar_one()

@@ -383,6 +383,98 @@ _NOISE_VACANCY_TITLES = {
     "\u0436\u0434\u0443 \u043a\u0430\u043d\u0434\u0438\u0434\u0430\u0442\u043e\u0432",
 }
 
+_INVALID_SPECIALIST_NAME_VALUES = {
+    "",
+    "-",
+    ".",
+    "/",
+    "\\",
+    "s",
+    "unknown",
+    "none",
+    "null",
+    "n/a",
+    "\u2014",
+    "\u043d\u0435\u0442",
+    "\u043d\u0435\u0442\u0443",
+    "\u043d\u0435\u0442 \u0438\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u0438",
+    "\u043d\u0435\u0442 \u0438\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u0438 \u0432 \u043f\u043e\u0441\u0442\u0435",
+}
+
+
+def _has_http_url(value: Any) -> bool:
+    return bool(re.search(r"https?://", str(value or ""), flags=re.IGNORECASE))
+
+
+def _has_vacancy_source_link(item: dict[str, Any]) -> bool:
+    source_meta = item.get("source_meta") if isinstance(item.get("source_meta"), dict) else {}
+    nested_meta = source_meta.get("external_metadata") if isinstance(source_meta, dict) else {}
+    if not isinstance(nested_meta, dict):
+        nested_meta = {}
+    candidates = [
+        item.get("source_url"),
+        item.get("source_display"),
+        source_meta.get("message_url"),
+        source_meta.get("external_url"),
+        source_meta.get("source_url"),
+        source_meta.get("source_display"),
+        nested_meta.get("message_url"),
+        nested_meta.get("external_url"),
+        nested_meta.get("source_url"),
+    ]
+    return any(_has_http_url(value) for value in candidates)
+
+
+def _looks_like_invalid_specialist_name(value: Any) -> bool:
+    text_value = _clean_text(value)
+    normalized = _normalize_noise_text(text_value)
+    if not normalized or normalized in _INVALID_SPECIALIST_NAME_VALUES:
+        return True
+    if re.fullmatch(r"\d+(?:[.,]\d+)?", normalized):
+        return True
+    if re.fullmatch(r"[.\-_/\\\s]+", normalized):
+        return True
+    if re.search(r"\d", normalized) and re.search(r"(?:rub|rur|hour|/h|руб|час|\u20bd)", normalized):
+        return True
+    if len(normalized) <= 1:
+        return True
+    return False
+
+
+def _specialist_display_name(item: dict[str, Any]) -> str:
+    source_meta = item.get("source_meta") if isinstance(item.get("source_meta"), dict) else {}
+    views = _source_meta_views(source_meta) if source_meta else []
+    candidates: list[Any] = [
+        source_meta.get("source_person_name") if source_meta else None,
+        item.get("name"),
+        item.get("candidate"),
+        item.get("specialist"),
+        _extract_manual_label(item.get("description"), ["Column 1", "\u0418\u043c\u044f", "Name"]),
+        _extract_labeled_value(item.get("original_text"), ["\u0418\u043c\u044f", "Name", "Contact"]),
+    ]
+    for view in views:
+        if not isinstance(view, dict):
+            continue
+        candidates.extend(
+            [
+                view.get("source_person_name"),
+                view.get("name"),
+                view.get("full_name"),
+                view.get("contact"),
+                view.get("candidate"),
+                view.get("specialist"),
+            ]
+        )
+    for candidate in candidates:
+        text_value = _clean_text(candidate)
+        if text_value and not _looks_like_invalid_specialist_name(text_value):
+            return text_value
+    return ""
+
+
+def _has_valid_specialist_identity(item: dict[str, Any]) -> bool:
+    return bool(_specialist_display_name(item))
+
 
 def _format_rate_value(rate_min: Any, rate_max: Any, currency: Any) -> str | None:
     cur = _clean_text(currency, "RUB")
@@ -521,7 +613,12 @@ def _entity_select(table: str, *, include_company: bool = False, include_interna
             LIMIT 1
           ) AS published_at,
           (
-            SELECT s.message_url
+            SELECT COALESCE(
+              s.message_url,
+              s.external_url,
+              s.source_meta ->> 'source_url',
+              s.source_meta ->> 'external_url'
+            )
             FROM sources s
             WHERE s.entity_type = :entity_type AND s.entity_id = e.id
             ORDER BY s.created_at DESC
@@ -572,7 +669,11 @@ def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "vacancy", "limit": limit, "offset": offset}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    normalized_items = [_normalize_vacancy_role_for_display(item) for item in items if not _looks_like_noise_vacancy(item)]
+    normalized_items = [
+        _normalize_vacancy_role_for_display(item)
+        for item in items
+        if _has_vacancy_source_link(item) and not _looks_like_noise_vacancy(item)
+    ]
     return [item for item in normalized_items if item is not None]
 
 
@@ -588,7 +689,11 @@ def count_vacancies(engine) -> int:
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "vacancy"}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    normalized_items = [_normalize_vacancy_role_for_display(item) for item in items if not _looks_like_noise_vacancy(item)]
+    normalized_items = [
+        _normalize_vacancy_role_for_display(item)
+        for item in items
+        if _has_vacancy_source_link(item) and not _looks_like_noise_vacancy(item)
+    ]
     return len([item for item in normalized_items if item is not None])
 
 
@@ -602,12 +707,17 @@ def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
     )
     with engine.begin() as connection:
         row = connection.execute(query, {"entity_type": "vacancy", "entity_id": vacancy_id}).mappings().first()
-    return _map_entity_role(engine, dict(row)) if row else None
+    if not row:
+        return None
+    item = _map_entity_role(engine, dict(row))
+    if not _has_vacancy_source_link(item) or _looks_like_noise_vacancy(item):
+        return None
+    return _normalize_vacancy_role_for_display(item)
 
 
 def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: str = "all") -> list[dict[str, Any]]:
     scope_sql = ""
-    status_sql = "WHERE e.status = 'active'"
+    status_sql = f"WHERE {matching_use_cases._visible_specialist_filter_sql('e')}"
     own_url = _resolve_own_bench_url(engine)
     own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="e")
     if bench_scope == "own":
@@ -630,23 +740,20 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "specialist", "limit": limit, "offset": offset, "own_url": own_url}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return [_normalize_specialist_role_for_display(item) for item in items]
+    return [_normalize_specialist_role_for_display(item) for item in items if _has_valid_specialist_identity(item)]
 
 
 def count_specialists(engine, *, bench_scope: str = "all") -> int:
     scope_sql = ""
-    status_sql = "WHERE status = 'active'"
+    status_sql = f"WHERE {matching_use_cases._visible_specialist_filter_sql('e')}"
     own_url = _resolve_own_bench_url(engine)
-    own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="specialists")
+    own_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="e")
     if bench_scope == "own":
         scope_sql = f"AND {own_condition}"
     elif bench_scope == "partner":
         scope_sql = f"AND NOT {own_condition}"
     query = text(
-        """
-        SELECT COUNT(*)
-        FROM specialists
-        """
+        _entity_select("specialists", include_internal=True)
         + f"""
         {status_sql}
         """
@@ -655,7 +762,9 @@ def count_specialists(engine, *, bench_scope: str = "all") -> int:
         """
     )
     with engine.begin() as connection:
-        return int(connection.execute(query, {"own_url": own_url}).scalar_one())
+        rows = connection.execute(query, {"entity_type": "specialist", "own_url": own_url}).mappings().all()
+    items = [_map_entity_role(engine, dict(row)) for row in rows]
+    return len([item for item in items if _has_valid_specialist_identity(item)])
 
 
 def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:
@@ -668,7 +777,12 @@ def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:
     )
     with engine.begin() as connection:
         row = connection.execute(query, {"entity_type": "specialist", "entity_id": specialist_id}).mappings().first()
-    return _normalize_specialist_role_for_display(_map_entity_role(engine, dict(row))) if row else None
+    if not row:
+        return None
+    item = _map_entity_role(engine, dict(row))
+    if not _has_valid_specialist_identity(item):
+        return None
+    return _normalize_specialist_role_for_display(item)
 
 
 def list_managed_entities(

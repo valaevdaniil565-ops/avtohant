@@ -463,6 +463,20 @@ def _process_units(
             common_source_meta["raw_channel_id"] = synthetic_channel
 
         if mtype in ("VACANCY", "VACANCY_LIST"):
+            external_metadata = common_source_meta.get("external_metadata")
+            if not isinstance(external_metadata, dict):
+                external_metadata = {}
+            source_link = (
+                canonical_url
+                or unit.get("external_url")
+                or common_source_meta.get("source_url")
+                or common_source_meta.get("external_url")
+                or external_metadata.get("source_url")
+                or external_metadata.get("external_url")
+            )
+            if not str(source_link or "").strip().lower().startswith(("http://", "https://")):
+                summary.skipped += 1
+                continue
             if structured_fields and unit_entity_hint == "VACANCY":
                 items = [extraction_use_cases.build_structured_vacancy_item(structured_fields, raw_unit_text)]
             elif kind == "telegram" and os.getenv("TELEGRAM_FAST_PARSE", "true").strip().lower() in ("1", "true", "yes", "y", "on"):
