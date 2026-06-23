@@ -491,12 +491,55 @@ def _own_registry_synthetic_id(identity_key: str | None, role: str, stack: list[
     return generate_synthetic_id(role, stack, grade, rate_hint)
 
 
+def _resolve_registry_metadata_name(source_meta: dict[str, Any]) -> str:
+    views: list[dict[str, Any]] = []
+    if isinstance(source_meta, dict):
+        views.append(source_meta)
+        for key in ("structured_fields", "row_map", "external_metadata"):
+            view = source_meta.get(key) or {}
+            if isinstance(view, dict):
+                views.append(view)
+                nested_structured = view.get("structured_fields") or {}
+                nested_row_map = view.get("row_map") or {}
+                if isinstance(nested_structured, dict):
+                    views.append(nested_structured)
+                if isinstance(nested_row_map, dict):
+                    views.append(nested_row_map)
+
+    keys = (
+        "source_person_name",
+        "name",
+        "full_name",
+        "candidate",
+        "specialist",
+        "contact",
+        "Column 1",
+        "column 1",
+        "\u0418\u043c\u044f",
+        "\u0424\u0418\u041e",
+    )
+    for view in views:
+        for key in keys:
+            candidate = str(view.get(key) or "").strip()
+            if (
+                candidate
+                and candidate.casefold() not in _INVALID_NAME_VALUES
+                and not any(ch.isdigit() for ch in candidate)
+                and not _ROLE_LIKE_NAME_RE.search(candidate)
+            ):
+                return candidate
+    return "-"
+
+
 def _build_registry_source_meta(source_meta: dict[str, Any], *, source_url: str, locator: str, specialist_name: str) -> dict[str, Any]:
     out = dict(source_meta or {})
     out["manager_name"] = "-"
     out["source_kind"] = "file"
     out["source_index"] = _normalize_source_index(locator)
-    out["source_person_name"] = (specialist_name or "-").strip() or "-"
+    resolved_name = (specialist_name or "-").strip() or "-"
+    if resolved_name == "-":
+        resolved_name = _resolve_registry_metadata_name(out)
+    out["source_person_name"] = resolved_name
     display_parts = [
         "Менеджер: -",
         f"Ссылка на файл: {source_url}",

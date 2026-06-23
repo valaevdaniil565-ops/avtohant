@@ -98,8 +98,7 @@ def _own_bench_registry_has_cv_sql(registry_alias: str = "reg") -> str:
     payload = f"{registry_alias}.parsed_payload"
     return f"""
           (
-            COALESCE({registry_alias}.raw_text, '') ~* 'https?://'
-            OR COALESCE({payload} ->> 'resume_url', '') ~* '^https?://'
+            COALESCE({payload} ->> 'resume_url', '') ~* '^https?://'
             OR COALESCE({payload} ->> 'cv_url', '') ~* '^https?://'
             OR COALESCE({payload} ->> 'portfolio_url', '') ~* '^https?://'
             OR COALESCE(({payload} -> 'source_urls')::text, '') ~* 'https?://'
@@ -191,6 +190,27 @@ def _source_scope_filter_sql(source_scope: Optional[str], own_condition: str) ->
     if source_scope == "partner":
         return f"AND NOT {own_condition}"
     return ""
+
+
+def _specialist_source_order_sql(source_alias: str = "src") -> str:
+    prefix = f"{source_alias}." if source_alias else ""
+    return f"""
+            ORDER BY
+              CASE
+                WHEN COALESCE({prefix}external_kind, '') = 'own_registry'
+                  OR COALESCE({prefix}source_type, '') = 'own_registry_sync'
+                  OR COALESCE({prefix}chat_title, '') = 'own_specialists_registry'
+                THEN 0
+                ELSE 1
+              END,
+              CASE
+                WHEN NULLIF(BTRIM(COALESCE({prefix}source_meta ->> 'source_person_name', '')), '') IS NOT NULL
+                  AND BTRIM(COALESCE({prefix}source_meta ->> 'source_person_name', '')) NOT IN ('-', '—')
+                THEN 0
+                ELSE 1
+              END,
+              {prefix}created_at DESC
+    """
 
 
 def is_own_bench_hit(hit: dict[str, Any]) -> bool:
@@ -741,6 +761,58 @@ def _strip_ungrounded_person_from_source_display(source_display: Any, *, origina
     return "; ".join(kept_parts)
 
 
+def _source_meta_candidate_name(source_meta: dict[str, Any], *, original_text: Any, description: Any, source_display: Any) -> str:
+    if not isinstance(source_meta, dict):
+        source_meta = {}
+    views: list[dict[str, Any]] = [source_meta]
+    for key in ("structured_fields", "row_map", "external_metadata"):
+        view = source_meta.get(key) or {}
+        if isinstance(view, dict):
+            views.append(view)
+            nested_structured = view.get("structured_fields") or {}
+            nested_row_map = view.get("row_map") or {}
+            if isinstance(nested_structured, dict):
+                views.append(nested_structured)
+            if isinstance(nested_row_map, dict):
+                views.append(nested_row_map)
+
+    candidate_keys = (
+        "source_person_name",
+        "name",
+        "full_name",
+        "candidate",
+        "specialist",
+        "contact",
+        "Column 1",
+        "column 1",
+        "Имя",
+        "ФИО",
+    )
+    haystack = "\n".join(
+        str(value or "")
+        for value in (original_text, description, source_display, json.dumps(source_meta, ensure_ascii=False))
+        if str(value or "").strip()
+    )
+    for view in views:
+        for key in candidate_keys:
+            candidate = str(view.get(key) or "").strip()
+            if candidate and _is_grounded_person_name(candidate, haystack):
+                return candidate
+
+    for value in (
+        _extract_text_label(str(original_text or ""), _MATCH_REF_NAME_RE),
+        _extract_text_label(str(source_display or "").replace("; ", "\n").replace(";", "\n"), _MATCH_REF_NAME_RE),
+        _extract_text_label(
+            str(source_display or "").replace("; ", "\n").replace(";", "\n"),
+            re.compile(r"(?im)^(?:Специалист|Кандидат)\s*:\s*(.+?)\s*$"),
+        ),
+    ):
+        candidate = str(value or "").strip()
+        if candidate and _is_grounded_person_name(candidate, haystack):
+            return candidate
+    return ""
+
+
 def _first_nonempty(*values: Any) -> str:
     for value in values:
         text = _clean_text(value)
@@ -877,6 +949,15 @@ def _hydrate_match_entity(item: dict[str, Any], *, entity_type: str) -> dict[str
             original_text=original_text,
             description=description,
         )
+        source_person_name = _source_meta_candidate_name(
+            source_meta,
+            original_text=original_text,
+            description=description,
+            source_display=source_display,
+        )
+        if source_person_name:
+            source_meta = dict(source_meta)
+            source_meta["source_person_name"] = source_person_name
     hydrated = dict(item)
     hydrated["source_meta"] = source_meta
     hydrated["role"] = role
@@ -893,6 +974,16 @@ def _hydrate_match_entity(item: dict[str, Any], *, entity_type: str) -> dict[str
     if entity_type == "vacancy":
         hydrated["vacancy_source_meta"] = source_meta
     return hydrated
+
+
+def _has_own_bench_display_name(item: dict[str, Any]) -> bool:
+    if not _truthy(item.get("is_own_bench_source")):
+        return True
+    source_meta = item.get("source_meta") or item.get("specialist_source_meta") or {}
+    if not isinstance(source_meta, dict):
+        source_meta = {}
+    name = str(source_meta.get("source_person_name") or "").strip()
+    return bool(name and name not in {"-", "—"})
 
 
 def _normalize_ref_text(value: Any) -> str:
@@ -1896,6 +1987,8 @@ def _merge_specialist_hits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]
     merged: dict[str, dict[str, Any]] = {}
     for group in groups:
         for hit in group or []:
+            if not _has_own_bench_display_name(hit):
+                continue
             sid = str(hit.get("id") or "").strip()
             if not sid:
                 continue
@@ -1932,21 +2025,21 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
               (
                 SELECT COALESCE(external_url, message_url) FROM sources
                 WHERE entity_type='specialist' AND entity_id=s.id
-                ORDER BY created_at DESC
+                {_specialist_source_order_sql("")}
                 LIMIT 1
               ) AS url,
               (
                 SELECT COALESCE(source_meta ->> 'source_display', message_url)
                 FROM sources
                 WHERE entity_type='specialist' AND entity_id=s.id
-                ORDER BY created_at DESC
+                {_specialist_source_order_sql("")}
                 LIMIT 1
               ) AS source_display,
               (
                 SELECT source_meta::text
                 FROM sources
                 WHERE entity_type='specialist' AND entity_id=s.id
-                ORDER BY created_at DESC
+                {_specialist_source_order_sql("")}
                 LIMIT 1
               ) AS source_meta,
               TRUE AS is_own_bench_source
@@ -1970,21 +2063,21 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
               (
                 SELECT COALESCE(external_url, message_url) FROM sources
                 WHERE entity_type='specialist' AND entity_id=s.id
-                ORDER BY created_at DESC
+                {_specialist_source_order_sql("")}
                 LIMIT 1
               ) AS url,
               (
                 SELECT COALESCE(source_meta ->> 'source_display', message_url)
                 FROM sources
                 WHERE entity_type='specialist' AND entity_id=s.id
-                ORDER BY created_at DESC
+                {_specialist_source_order_sql("")}
                 LIMIT 1
               ) AS source_display,
               (
                 SELECT source_meta::text
                 FROM sources
                 WHERE entity_type='specialist' AND entity_id=s.id
-                ORDER BY created_at DESC
+                {_specialist_source_order_sql("")}
                 LIMIT 1
               ) AS source_meta,
               {own_bench_condition} AS is_own_bench_source
@@ -2011,21 +2104,21 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
           (
             SELECT message_url FROM sources
             WHERE entity_type='specialist' AND entity_id=s.id AND message_url IS NOT NULL
-            ORDER BY created_at DESC
+            {_specialist_source_order_sql("")}
             LIMIT 1
           ) AS url,
           (
             SELECT COALESCE(source_meta ->> 'source_display', message_url)
             FROM sources
             WHERE entity_type='specialist' AND entity_id=s.id
-            ORDER BY created_at DESC
+            {_specialist_source_order_sql("")}
             LIMIT 1
           ) AS source_display,
           (
             SELECT source_meta::text
             FROM sources
             WHERE entity_type='specialist' AND entity_id=s.id
-            ORDER BY created_at DESC
+            {_specialist_source_order_sql("")}
             LIMIT 1
           ) AS source_meta,
           {own_bench_condition} AS is_own_bench_source
@@ -2498,21 +2591,21 @@ def find_active_specialist_for_manual_text(
             SELECT COALESCE(src.external_url, src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS url,
           (
             SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS source_display,
           (
             SELECT src.source_meta::text
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS source_meta,
           {own_bench_condition} AS is_own_bench_source
@@ -2533,6 +2626,8 @@ def find_active_specialist_for_manual_text(
     best_overlap = 0
     for row in rows:
         candidate = _hydrate_match_entity(dict(row), entity_type="specialist")
+        if not _has_own_bench_display_name(candidate):
+            continue
         candidate_texts = [
             candidate.get("original_text"),
             candidate.get("description"),
@@ -2577,21 +2672,21 @@ def list_stored_specialist_matches_for_vacancy(
             SELECT COALESCE(src.external_url, src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS url,
           (
             SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS source_display,
           (
             SELECT src.source_meta::text
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS source_meta,
           {own_bench_condition} AS is_own_bench_source
@@ -2611,6 +2706,8 @@ def list_stored_specialist_matches_for_vacancy(
     for row in rows:
         stored_score = max(0.0, min(1.0, float(row.get("similarity_score") or 0.0)))
         hit = _hydrate_match_entity(dict(row), entity_type="specialist")
+        if not _has_own_bench_display_name(hit):
+            continue
         stored_rate_score = _budget_alignment_score(_rate_anchor(vacancy), _rate_anchor(hit))
         ranked = rank_specialist_hit(vacancy, hit)
         if ranked:
@@ -2850,21 +2947,21 @@ def list_recent_matches(
             SELECT COALESCE(src.external_url, src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS specialist_source_url,
           (
             SELECT src.source_meta::text
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS specialist_source_meta,
           (
             SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS specialist_source_display,
           s.is_internal,
@@ -2921,6 +3018,8 @@ def list_recent_matches(
             },
             entity_type="specialist",
         )
+        if not _has_own_bench_display_name(specialist_entity):
+            continue
         hydrated = dict(item)
         hydrated["vacancy_role"] = vacancy_entity.get("role")
         hydrated["vacancy_stack"] = vacancy_entity.get("stack")
@@ -2980,21 +3079,21 @@ def list_active_specialists_for_matching(
             SELECT COALESCE(src.external_url, src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS url,
           (
             SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS source_display,
           (
             SELECT src.source_meta::text
             FROM sources src
             WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
+            {_specialist_source_order_sql("src")}
             LIMIT 1
           ) AS source_meta,
           {own_bench_condition} AS is_own_bench_source
@@ -3006,7 +3105,8 @@ def list_active_specialists_for_matching(
     )
     with engine.begin() as connection:
         rows = connection.execute(sql, {"own_url": own_url}).mappings().all()
-    return [_hydrate_match_entity(dict(row), entity_type="specialist") for row in rows]
+    specialists = [_hydrate_match_entity(dict(row), entity_type="specialist") for row in rows]
+    return [item for item in specialists if _has_own_bench_display_name(item)]
 
 
 def list_active_vacancies_for_matching(engine) -> list[dict[str, Any]]:
