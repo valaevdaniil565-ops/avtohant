@@ -8,6 +8,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 
 from app.integrations.mcp_source_fetcher.client import MCPSourceFetcherClient
+from app.services.grade_catalog import GRADE_LEVELS, normalize_grade_key
 from app.services.match_catalog import detect_primary_catalog_profile
 from app.services.vacancy_lifecycle import VACANCY_TTL_BUSINESS_DAYS
 
@@ -539,19 +540,7 @@ _NON_SPECIFIC_TECH_TOKENS = {
     "xml",
     "postgresql",
 }
-_GRADE_LEVELS = {
-    "intern": 0,
-    "junior": 1,
-    "middle-": 2,
-    "middle": 3,
-    "middle+": 4,
-    "senior": 5,
-    "lead": 6,
-    "architect": 7,
-    "head": 8,
-    "staff": 9,
-    "principal": 10,
-}
+_GRADE_LEVELS = GRADE_LEVELS
 _REMOTE_LOCATION_TOKENS = {"remote", "удаленка", "удаленно", "удалённо", "remotely"}
 _RUSSIA_LOCATION_TOKENS = {"rf", "russia", "россия", "ru"}
 _WORK_FORMAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -1686,32 +1675,7 @@ def _apply_business_family_overlap(details: dict[str, Any], family_gate: dict[st
 
 
 def _normalize_grade(value: Any) -> Optional[str]:
-    candidate = str(value or "").strip().lower()
-    if not candidate:
-        return None
-    if "middle+" in candidate or "middle +" in candidate or "mid+" in candidate or "мидл+" in candidate:
-        return "middle+"
-    if "middle-" in candidate or "middle -" in candidate or "mid-" in candidate or "мидл-" in candidate:
-        return "middle-"
-    if "middle" in candidate or "mid" in candidate or "мидл" in candidate:
-        return "middle"
-    if "senior" in candidate or "sen" in candidate or "сеньор" in candidate:
-        return "senior"
-    if "junior" in candidate or "jun" in candidate or "джун" in candidate:
-        return "junior"
-    if "lead" in candidate or "лид" in candidate:
-        return "lead"
-    if "architect" in candidate or "архитект" in candidate:
-        return "architect"
-    if "head" in candidate:
-        return "head"
-    if "staff" in candidate:
-        return "staff"
-    if "principal" in candidate:
-        return "principal"
-    if "intern" in candidate or "стаж" in candidate:
-        return "intern"
-    return None
+    return normalize_grade_key(value)
 
 
 def _grade_match_score(left_grade: Any, right_grade: Any) -> float:

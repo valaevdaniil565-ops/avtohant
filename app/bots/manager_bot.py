@@ -38,6 +38,7 @@ from telegram.ext import (
 from app.pipeline import preprocess_for_llm, build_fallback_vacancy_item, build_fallback_specialist_item
 from app.db.exporter import export_xlsx_bytes
 from app.integrations.mcp_source_fetcher.client import MCPSourceFetcherClient
+from app.services.grade_catalog import GRADE_LEVELS, normalize_grade_key
 from app.llm.pre_classifier import (
     decide_hybrid_classification,
     normalize_short_bench_line,
@@ -296,19 +297,7 @@ _MATCH_SECONDARY_STOPWORDS = {
     "fulltime",
     "parttime",
 }
-_GRADE_LEVELS = {
-    "intern": 0,
-    "junior": 1,
-    "middle-": 2,
-    "middle": 3,
-    "middle+": 4,
-    "senior": 5,
-    "lead": 6,
-    "architect": 7,
-    "staff": 7,
-    "principal": 8,
-    "head": 8,
-}
+_GRADE_LEVELS = GRADE_LEVELS
 _RUSSIA_LOCATION_TOKENS = {"рф", "россия", "russia"}
 _REMOTE_LOCATION_TOKENS = {"remote", "удаленка", "удаленно", "удалённо", "anywhere"}
 
@@ -1955,32 +1944,7 @@ def _stack_gate_passes(required_stack: Any, candidate_stack: Any) -> bool:
 
 
 def _normalize_grade(value: Any) -> Optional[str]:
-    candidate = str(value or "").strip().lower()
-    if not candidate:
-        return None
-    if "middle+" in candidate or "middle +" in candidate or "mid+" in candidate or "мидл+" in candidate:
-        return "middle+"
-    if "middle-" in candidate or "middle -" in candidate or "mid-" in candidate or "мидл-" in candidate:
-        return "middle-"
-    if "middle" in candidate or "mid" in candidate or "мидл" in candidate:
-        return "middle"
-    if "senior" in candidate or "sen" in candidate or "сеньор" in candidate:
-        return "senior"
-    if "junior" in candidate or "jun" in candidate or "джун" in candidate:
-        return "junior"
-    if "lead" in candidate or "лид" in candidate:
-        return "lead"
-    if "architect" in candidate or "архитект" in candidate:
-        return "architect"
-    if "head" in candidate:
-        return "head"
-    if "staff" in candidate:
-        return "staff"
-    if "principal" in candidate:
-        return "principal"
-    if "intern" in candidate or "стаж" in candidate:
-        return "intern"
-    return None
+    return normalize_grade_key(value)
 
 
 def _grade_match_score(left_grade: Any, right_grade: Any) -> float:

@@ -6,6 +6,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Optional, List, Dict
 
+from app.services.grade_catalog import normalize_grade
+
 # --- public API -------------------------------------------------------------
 
 @dataclass
@@ -581,27 +583,14 @@ def _guess_grade(t: str) -> Optional[str]:
         return _normalize_grade(g)
 
     # иногда пишут "Middle/Middle+"
-    m2 = re.search(r"\b(Junior|Middle\+?|Senior|Lead|Architect)\b", t, flags=re.IGNORECASE)
+    m2 = re.search(r"(?<![A-Za-z])(Junior\+?|Middle[-+]?|Senior[-+]?|Lead)(?![A-Za-z])", t, flags=re.IGNORECASE)
     if m2:
         return _normalize_grade(m2.group(1))
     return None
 
 
 def _normalize_grade(g: str) -> Optional[str]:
-    g = g.strip().lower().replace(" ", "")
-    if "junior" in g:
-        return "Junior"
-    if "middle+" in g or "middleplus" in g:
-        return "Middle+"
-    if "middle" in g:
-        return "Middle"
-    if "senior" in g:
-        return "Senior"
-    if "lead" in g:
-        return "Lead"
-    if "architect" in g or "архит" in g:
-        return "Architect"
-    return None
+    return normalize_grade(g)
 
 
 _TECH_PATTERNS: tuple[tuple[str, str], ...] = (

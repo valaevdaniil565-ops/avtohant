@@ -11,6 +11,7 @@ from typing import Any, Optional
 from sqlalchemy import create_engine, text
 
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.services.grade_catalog import normalize_grade
 from app.services.role_catalog import load_role_dictionary, map_role
 from app.services.vacancy_lifecycle import resolve_vacancy_expires_at
 from app.use_cases import matching as matching_use_cases
@@ -113,7 +114,8 @@ class Repo:
 
         role = data.get("role") or "Unknown"
         stack = data.get("stack") or []
-        grade = data.get("grade")
+        grade = normalize_grade(data.get("grade"))
+        data["grade"] = grade
         exp = data.get("experience_years_min")
         if data.get("experience_years_min") == data.get("experience_years_max"):
             exp = data.get("experience_years_min")
@@ -206,9 +208,25 @@ class Repo:
         status: str,
         expires_days: int = 30,
     ) -> str:
-        role = data.get("role") or "Unknown"
         stack = data.get("stack") or []
-        grade = data.get("grade")
+        role_mapping = map_role(
+            load_role_dictionary(self.engine),
+            role=data.get("role"),
+            description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
+            stack=stack,
+        )
+        if role_mapping.get("role_mapped") and role_mapping.get("canonical_role"):
+            data["role"] = role_mapping["canonical_role"]
+            if not stack:
+                stack = [str(role_mapping["canonical_role"])]
+                data["stack"] = stack
+        else:
+            data["role"] = "Unknown"
+            status = "hidden"
+
+        role = data.get("role") or "Unknown"
+        grade = normalize_grade(data.get("grade"))
+        data["grade"] = grade
         exp = data.get("experience_years_min")
         if data.get("experience_years_min") == data.get("experience_years_max"):
             exp = data.get("experience_years_min")

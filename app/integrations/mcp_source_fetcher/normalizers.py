@@ -12,6 +12,8 @@ import openpyxl.reader.excel as openpyxl_excel
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
+from app.services.grade_catalog import normalize_grade
+
 from .schemas import NormalizedItem
 
 _HEADER_ALIASES: dict[str, tuple[str, ...]] = {
@@ -33,7 +35,7 @@ _HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "description": ("описание", "комментар", "note", "about"),
 }
 
-_GRADE_RE = re.compile(r"(?i)\b(junior|middle\+?|senior|lead|architect|staff|principal|head)\b")
+_GRADE_RE = re.compile(r"(?i)(?<![a-z])(junior\+?|middle[-+]?|senior[-+]?|lead)(?![a-z])")
 _ENGLISH_RE = re.compile(r"(?i)\b(a1|a2|b1|b2|c1|c2|upper[- ]?intermediate|intermediate|advanced|fluent|native)\b")
 _RATE_RE = re.compile(r"(?i)(\d[\d\s]{2,})(?:\s*(₽|руб|rub|\$|usd|eur|€))?")
 _ROLEISH_RE = re.compile(
@@ -808,19 +810,7 @@ def _pick_grade(row_map: dict[str, str]) -> str | None:
             continue
         m = _GRADE_RE.search(value)
         if m:
-            raw = m.group(1).strip().lower()
-            if raw == "middle+":
-                return "Middle+"
-            return {
-                "middle": "Middle",
-                "senior": "Senior",
-                "junior": "Junior",
-                "lead": "Lead",
-                "architect": "Architect",
-                "head": "Head",
-                "staff": "Staff",
-                "principal": "Principal",
-            }.get(raw, m.group(1))
+            return normalize_grade(m.group(1))
     return None
 
 

@@ -179,7 +179,7 @@ ROLE SAFETY: role заполняй только если в тексте явн�
   “Удалённо/remote” → work_format="remote", location не заполняй этим словом.
 - currency НЕ ставь по умолчанию.
 - stack: только технологии/инструменты/платформы из текста. Не добавляй soft-skills/домены.
-- grade нормализуй: Junior/Middle/Middle+/Senior/Lead/Architect/Staff/Principal/Head только если явно.
+- grade нормализуй: Junior/Junior+/Middle-/Middle/Middle+/Senior-/Senior/Senior+/Lead только если явно.
 - role = должность/специализация, а НЕ компания/клиент. Если в первой строке есть "Запрос 270526 Архитектор/Senior ... Заказчик - X", role="Архитектор/Senior ...", company/client="X".
 - Не добавляй в role хвосты разделов: "Требования:", "Обязанности:", "Задачи:", "Условия:".
 - опыт и деньги вытаскивай только по явным числам.
@@ -208,7 +208,7 @@ SPECIALIST_EXTRACTION_PROMPT_V2 = """Ты — экстрактор данных 
 
 КРИТИЧНО:
 - НЕ ПЕРЕВОДИ текст. role/stack/description оставляй как в источнике.
-- grade (Junior/Middle/Middle+/Senior/Lead/Architect/Staff/Principal/Head) — это НЕ role.
+- grade (Junior/Junior+/Middle-/Middle/Middle+/Senior-/Senior/Senior+/Lead) — это НЕ role.
   Если видишь "Senior/Middle+/Junior/..." — это grade, а роль ищи отдельно.
 
 ФОРМАТ ВЫВОДА:
@@ -276,7 +276,8 @@ grade:
 - middle+/мидл+ → "Middle+"
 - senior/sr/сеньор → "Senior"
 - lead/лид/тимлид → "Lead"
-- architect/архитектор → "Architect"
+- senior+/сеньор+ → "Senior+"
+- senior-/сеньор- → "Senior-"
 - иначе null
 
 stack:
@@ -554,8 +555,8 @@ VACANCY_EXTRACTION_PROMPT = """Ты — экстрактор данных из I
    - middle+/мидл+ → "Middle+"
    - senior/sr/сеньор → "Senior"
    - lead/лид/тимлид → "Lead"
-   - architect/архитектор → "Architect"
-   - staff/principal/head → "Staff"/"Principal"/"Head" (только если явно так написано)
+   - senior+/сеньор+ → "Senior+"
+   - senior-/сеньор- → "Senior-"
    - Если грейд не указан — null.
 
 4) experience_years_min/max:
@@ -735,8 +736,8 @@ SPECIALIST_EXTRACTION_PROMPT = """Ты — экстрактор данных о 
 - middle+/мидл+ → "Middle+"
 - senior/sr/сеньор → "Senior"
 - lead/лид/тимлид → "Lead"
-- architect/архитектор → "Architect"
-- staff/principal/head → "Staff"/"Principal"/"Head" (только если явно)
+- senior+/сеньор+ → "Senior+"
+- senior-/сеньор- → "Senior-"
 Если грейд не указан — null.
 
 4) experience_years_min/max:

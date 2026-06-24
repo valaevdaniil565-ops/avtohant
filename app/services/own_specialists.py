@@ -19,6 +19,7 @@ from app.llm.pre_classifier import normalize_short_bench_line
 from app.llm.prompts import SPECIALIST_EXTRACTION_PROMPT_V2
 from app.pipeline import build_fallback_specialist_item, preprocess_for_llm
 from app.services.availability import resolve_specialist_is_available
+from app.services.grade_catalog import normalize_grade
 from app.services.link_extraction import extract_external_urls
 from app.services.role_catalog import load_role_dictionary, map_role
 
@@ -868,7 +869,13 @@ def _upsert_internal_specialist(
         if not stack:
             stack = [role]
             data["stack"] = stack
+    else:
+        role = "Unknown"
+        data["role"] = role
+        status = "hidden"
     grade = data.get("grade")
+    grade = normalize_grade(grade)
+    data["grade"] = grade
     exp = data.get("experience_years_min")
     if data.get("experience_years_min") == data.get("experience_years_max"):
         exp = data.get("experience_years_min")

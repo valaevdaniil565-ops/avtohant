@@ -41,7 +41,9 @@ def _load_role_dictionary_file() -> list[dict[str, Any]]:
 
 
 def _normalize_text(value: Any) -> str:
-    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+    text = str(value or "").strip().lower()
+    text = re.sub(r"[-‐‑‒–—/|_,;:()\[\]{}<>]+", " ", text)
+    return re.sub(r"\s+", " ", text)
 
 
 def _prepare_entries(raw_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -68,24 +70,69 @@ def get_default_role_dictionary() -> list[dict[str, Any]]:
     return _prepare_entries(_load_role_dictionary_file())
 
 
+def _merge_role_dictionaries(default_entries: list[dict[str, Any]], custom_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    positions: dict[str, int] = {}
+
+    def key_for(entry: dict[str, Any]) -> str:
+        role_id = str(entry.get("id") or "").strip()
+        if role_id:
+            return f"id:{role_id.lower()}"
+        return f"label:{_normalize_text(entry.get('label'))}"
+
+    def add_entries(entries: list[dict[str, Any]]) -> None:
+        for entry in entries:
+            key = key_for(entry)
+            aliases = [str(alias or "").strip() for alias in (entry.get("aliases") or []) if str(alias or "").strip()]
+            label = str(entry.get("label") or "").strip()
+            if label and label not in aliases:
+                aliases.append(label)
+
+            if key in positions:
+                target = merged[positions[key]]
+                if label:
+                    target["label"] = label
+                seen = {_normalize_text(alias) for alias in target.get("aliases") or []}
+                for alias in aliases:
+                    normalized_alias = _normalize_text(alias)
+                    if normalized_alias and normalized_alias not in seen:
+                        target.setdefault("aliases", []).append(alias)
+                        seen.add(normalized_alias)
+                continue
+
+            positions[key] = len(merged)
+            merged.append(
+                {
+                    "id": str(entry.get("id") or f"role_{len(merged) + 1}").strip(),
+                    "label": label,
+                    "aliases": aliases,
+                }
+            )
+
+    add_entries(default_entries)
+    add_entries(custom_entries)
+    return merged
+
+
 def load_role_dictionary(engine) -> list[dict[str, Any]]:
+    defaults = get_default_role_dictionary()
     raw = str(get_setting(engine, ROLE_DICTIONARY_KEY) or "").strip()
     if not raw:
-        return get_default_role_dictionary()
+        return defaults
     try:
         parsed = json.loads(raw)
     except Exception:
-        return get_default_role_dictionary()
+        return defaults
     if not isinstance(parsed, list):
-        return get_default_role_dictionary()
+        return defaults
     prepared = _prepare_entries(parsed)
-    return prepared or get_default_role_dictionary()
+    return _merge_role_dictionaries(defaults, prepared) if prepared else defaults
 
 
 def save_role_dictionary(engine, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     prepared = _prepare_entries(entries)
     set_setting(engine, ROLE_DICTIONARY_KEY, json.dumps(prepared, ensure_ascii=False))
-    return prepared
+    return _merge_role_dictionaries(get_default_role_dictionary(), prepared)
 
 
 def map_role(entries: list[dict[str, Any]], *, role: Any = None, description: Any = None, stack: Any = None) -> dict[str, Any]:

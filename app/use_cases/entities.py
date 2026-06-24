@@ -7,6 +7,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 
 from app.db.repo import build_search_text
+from app.services.grade_catalog import normalize_grade
 from app.services.role_catalog import load_role_dictionary, map_role
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_setting
 from app.use_cases import matching as matching_use_cases
@@ -231,7 +232,7 @@ def _map_entity_role(engine, row: dict[str, Any]) -> dict[str, Any]:
         or _clean_text(row.get("role")),
         "company": _clean_text(row.get("company")),
         "location": _clean_text(row.get("location")) or extracted_location or _clean_text(structured.get("location")) or _clean_text(row_map.get("location")) or _clean_text(next((view.get("location") for view in meta_views if isinstance(view, dict) and view.get("location")), "")),
-        "grade": _clean_text(row.get("grade")) or extracted_grade or _clean_text(structured.get("grade")) or _clean_text(row_map.get("grade")) or _clean_text(next((view.get("grade") for view in meta_views if isinstance(view, dict) and view.get("grade")), "")),
+        "grade": normalize_grade(_clean_text(row.get("grade")) or extracted_grade or _clean_text(structured.get("grade")) or _clean_text(row_map.get("grade")) or _clean_text(next((view.get("grade") for view in meta_views if isinstance(view, dict) and view.get("grade")), ""))),
         "description": _clean_text(row.get("description")) or _clean_text(structured.get("description")) or _clean_text(row_map.get("description")) or _clean_text(next((view.get("description") for view in meta_views if isinstance(view, dict) and view.get("description")), "")),
         "original_text": original_text,
         "chat_title": _clean_text(row.get("chat_title")),
@@ -266,7 +267,7 @@ _INVALID_SPECIALIST_ROLE_VALUES = {
 }
 
 
-def _normalize_specialist_role_for_display(item: dict[str, Any]) -> dict[str, Any]:
+def _normalize_specialist_role_for_display(item: dict[str, Any]) -> dict[str, Any] | None:
     canonical_role = _clean_text(item.get("canonical_role"))
     normalized_role = _normalize_noise_text(canonical_role)
     if item.get("role_mapped") and canonical_role and normalized_role not in _INVALID_SPECIALIST_ROLE_VALUES:
@@ -276,11 +277,7 @@ def _normalize_specialist_role_for_display(item: dict[str, Any]) -> dict[str, An
             "canonical_role": canonical_role,
         }
 
-    return {
-        **item,
-        "role": UNMAPPED_SPECIALIST_ROLE_LABEL,
-        "canonical_role": None,
-    }
+    return None
 
 
 def _normalize_vacancy_role_for_display(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -740,7 +737,12 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "specialist", "limit": limit, "offset": offset, "own_url": own_url}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return [_normalize_specialist_role_for_display(item) for item in items if _has_valid_specialist_identity(item)]
+    normalized_items = [
+        _normalize_specialist_role_for_display(item)
+        for item in items
+        if _has_valid_specialist_identity(item)
+    ]
+    return [item for item in normalized_items if item is not None]
 
 
 def count_specialists(engine, *, bench_scope: str = "all") -> int:
@@ -764,7 +766,12 @@ def count_specialists(engine, *, bench_scope: str = "all") -> int:
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "specialist", "own_url": own_url}).mappings().all()
     items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return len([item for item in items if _has_valid_specialist_identity(item)])
+    normalized_items = [
+        _normalize_specialist_role_for_display(item)
+        for item in items
+        if _has_valid_specialist_identity(item)
+    ]
+    return len([item for item in normalized_items if item is not None])
 
 
 def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:

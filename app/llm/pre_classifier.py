@@ -18,7 +18,7 @@ _VACANCY_HINTS = (
     "требования",
 )
 
-_GRADE_RE = re.compile(r"(?i)\b(junior|middle\+?|senior|lead|architect|staff|principal|head)\b")
+_GRADE_RE = re.compile(r"(?i)(?<![a-z])(junior\+?|middle[-+]?|senior[-+]?|lead)(?![a-z])")
 _EXP_RE = re.compile(r"(?i)\b(\d+(?:[.,]\d+)?)\s*(?:лет?|years?)\s+опыт\w*\b")
 _RATE_RE = re.compile(r"(?i)\b(?:ставк[аи]|rate)\s*[:\-]?\s*(\d{3,5}(?:[.,]\d+)?)\s*(?:rub|₽|р\b)?")
 _CV_RE = re.compile(r"(?i)\b(?:cv[_\-][A-Za-z0-9]+|CV_CODE:\s*cv[_\-][A-Za-z0-9]+)\b")
