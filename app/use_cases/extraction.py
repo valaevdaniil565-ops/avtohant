@@ -62,6 +62,11 @@ def looks_like_urlish(value: str) -> bool:
     return bool(candidate and ("http://" in candidate or "https://" in candidate or "docs.google.com/" in candidate or "t.me/" in candidate))
 
 
+def real_url(value: Any) -> str | None:
+    candidate = str(value or "").strip()
+    return candidate if candidate.lower().startswith(("http://", "https://")) else None
+
+
 def normalize_stack_token(value: str) -> str:
     s = (value or "").strip().lower()
     s = s.replace(".net", "dotnet").replace("c#", "csharp")
@@ -487,7 +492,7 @@ def build_structured_specialist_item(fields: dict[str, Any], raw_unit_text: str)
         "availability_weeks": 0 if availability in {"asap", "now", "сразу"} else None,
         "is_available": is_available,
         "contacts": [],
-        "source_urls": [str(fields["resume_url"])] if fields.get("resume_url") else [],
+        "source_urls": [real_url(fields.get("resume_url"))] if real_url(fields.get("resume_url")) else [],
         "languages": [str(fields["english"])] if fields.get("english") else [],
         "relocation": None,
         "description": description or None,

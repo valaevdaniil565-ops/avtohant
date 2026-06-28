@@ -6,6 +6,8 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
+from app.services.text_safety import normalize_payload_for_storage, normalize_text_for_storage
+
 
 def normalize_source_index(locator: Optional[str], fallback: Optional[int] = None) -> str:
     text_value = (locator or "").strip()
@@ -148,16 +150,16 @@ def insert_source(
                 "eid": entity_id,
                 "cid": int(channel_id),
                 "mid": source_mid,
-                "ctitle": chat_title,
+                "ctitle": normalize_text_for_storage(chat_title, max_len=255),
                 "sid": sender_id,
-                "sname": sender_name,
+                "sname": normalize_text_for_storage(sender_name, max_len=255),
                 "url": message_url,
                 "stype": source_type or "manual",
-                "raw": raw_text,
+                "raw": normalize_text_for_storage(raw_text) or "",
                 "external_url": external_url,
-                "external_kind": external_kind,
-                "external_locator": external_locator,
-                "source_meta": json.dumps(source_meta or {}, ensure_ascii=False),
+                "external_kind": normalize_text_for_storage(external_kind, max_len=64),
+                "external_locator": normalize_text_for_storage(external_locator, max_len=128),
+                "source_meta": json.dumps(normalize_payload_for_storage(source_meta or {}), ensure_ascii=True),
             },
         )
 

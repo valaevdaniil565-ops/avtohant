@@ -187,6 +187,10 @@ def _visible_specialist_filter_sql(specialist_alias: str = "s") -> str:
     return f"""
           {specialist_alias}.status='active'
           AND ({specialist_alias}.expires_at IS NULL OR {specialist_alias}.expires_at > NOW())
+          AND NULLIF(BTRIM(COALESCE({specialist_alias}.role, '')), '') IS NOT NULL
+          AND LOWER(BTRIM(COALESCE({specialist_alias}.role, ''))) NOT IN ('unknown', 'none', 'null', 'n/a', '-', 'вЂ”')
+          AND NULLIF(BTRIM(COALESCE({specialist_alias}.grade, '')), '') IS NOT NULL
+          AND (COALESCE({specialist_alias}.rate_min, 0) > 0 OR COALESCE({specialist_alias}.rate_max, 0) > 0)
           AND (
             NOT EXISTS (
               SELECT 1
@@ -1732,6 +1736,50 @@ def _rate_fits_budget(vacancy: Any, specialist: Any) -> bool:
     return ask <= budget
 
 
+def _rate_fits_budget_strict(vacancy: Any, specialist: Any) -> bool:
+    budget = _rate_anchor(vacancy)
+    ask = _rate_anchor(specialist)
+    return bool(budget and ask and ask <= budget)
+
+
+def _has_required_role(entity_or_hit: Any) -> bool:
+    entity = _coerce_match_entity(entity_or_hit)
+    role = str(entity.get("role") or "").strip().lower()
+    return bool(role and role not in {"unknown", "none", "null", "n/a", "-", "вЂ”"})
+
+
+def _strict_grade_required(entity_or_hit: Any) -> bool:
+    entity = _coerce_match_entity(entity_or_hit)
+    text_value = " ".join(
+        str(entity.get(key) or "")
+        for key in ("role", "description", "original_text", "source_display")
+    ).lower()
+    return bool(re.search(r"\bstrict(?:ly)?\b|строго|только\s+senior|именно\s+senior", text_value))
+
+
+def _stage_one_gate(required: Any, candidate: Any, details: dict[str, Any], *, vacancy: Any, specialist: Any) -> dict[str, Any]:
+    primary_score = _primary_role_score(details)
+    if primary_score <= 0.0:
+        return {"passes": False, "reason": "role_mismatch", "primary_score": primary_score, "grade_score": 0.0, "rate_score": 0.0}
+
+    required_grade = _normalize_grade(_coerce_match_entity(required).get("grade"))
+    candidate_grade = _normalize_grade(_coerce_match_entity(candidate).get("grade"))
+    grade_score = _grade_match_score(required_grade, candidate_grade)
+    if grade_score <= 0.0:
+        return {"passes": False, "reason": "grade_mismatch", "primary_score": primary_score, "grade_score": grade_score, "rate_score": 0.0}
+    if _strict_grade_required(required) and grade_score < 1.0:
+        return {"passes": False, "reason": "strict_grade_mismatch", "primary_score": primary_score, "grade_score": grade_score, "rate_score": 0.0}
+
+    budget = _rate_anchor(vacancy)
+    ask = _rate_anchor(specialist)
+    if budget and ask and not _rate_fits_budget_strict(vacancy, specialist):
+        return {"passes": False, "reason": "rate_mismatch", "primary_score": primary_score, "grade_score": grade_score, "rate_score": 0.0}
+
+    rate_score = _budget_alignment_score(budget, ask)
+
+    return {"passes": True, "reason": "ok", "primary_score": primary_score, "grade_score": grade_score, "rate_score": rate_score}
+
+
 def _ascending_rate_tiebreak(value: Any) -> float:
     rate = _rate_anchor(value)
     return float("-inf") if not rate else -rate
@@ -2228,20 +2276,19 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
     )
     if not _passes_stack_specificity(details):
         return None
+    stage_one = _stage_one_gate(vacancy, hit, details, vacancy=vacancy, specialist=hit)
+    if not stage_one["passes"]:
+        return None
+    primary_score = float(stage_one["primary_score"])
+    rate_score = float(stage_one["rate_score"])
+    grade_score = float(stage_one["grade_score"])
     if not _work_format_compatible(vacancy, hit):
         return None
     semantic_score = _semantic_similarity(hit)
-    primary_score = _primary_role_score(details)
     stack_score = _stack_coverage_score(details)
     secondary_score = _secondary_overlap_score(details["required_profile"], details["candidate_profile"])
     if not _passes_role_stack_priority(primary_score, stack_score, secondary_score):
         return None
-    grade_score = _grade_match_score(_coerce_match_entity(vacancy).get("grade"), hit.get("grade"))
-    if grade_score <= 0.0:
-        return None
-    if not _rate_fits_budget(vacancy, hit):
-        return None
-    rate_score = _budget_alignment_score(_rate_anchor(vacancy), _rate_anchor(hit))
     location_score = _location_match_score(_coerce_match_entity(vacancy).get("location"), hit.get("location"))
     final_score = _final_business_score(
         primary_score=primary_score,
@@ -2268,6 +2315,7 @@ def rank_specialist_hit(vacancy: Any, hit: dict[str, Any]) -> Optional[dict[str,
         "catalog_profile": details["overlap"][0] if details["overlap"] else None,
         "required_family": family_gate.get("required_family"),
         "candidate_family": family_gate.get("candidate_family"),
+        "stage_one": {"status": "passed", "reason": stage_one["reason"]},
         "breakdown": _score_breakdown(
             primary_score=primary_score,
             stack_score=stack_score,
@@ -2311,20 +2359,19 @@ def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]
     )
     if not _passes_stack_specificity(details):
         return None
+    stage_one = _stage_one_gate(bench, hit, details, vacancy=hit, specialist=bench)
+    if not stage_one["passes"]:
+        return None
+    primary_score = float(stage_one["primary_score"])
+    rate_score = float(stage_one["rate_score"])
+    grade_score = float(stage_one["grade_score"])
     if not _work_format_compatible(bench, hit):
         return None
     semantic_score = _semantic_similarity(hit)
-    primary_score = _primary_role_score(details)
     stack_score = _stack_coverage_score(details)
     secondary_score = _secondary_overlap_score(details["required_profile"], details["candidate_profile"])
     if not _passes_role_stack_priority(primary_score, stack_score, secondary_score):
         return None
-    grade_score = _grade_match_score(_coerce_match_entity(bench).get("grade"), hit.get("grade"))
-    if grade_score <= 0.0:
-        return None
-    if not _rate_fits_budget(hit, bench):
-        return None
-    rate_score = _budget_alignment_score(_rate_anchor(hit), _rate_anchor(bench))
     location_score = _location_match_score(_coerce_match_entity(bench).get("location"), hit.get("location"))
     final_score = _final_business_score(
         primary_score=primary_score,
@@ -2351,6 +2398,7 @@ def rank_vacancy_hit(bench: Any, hit: dict[str, Any]) -> Optional[dict[str, Any]
         "catalog_profile": details["overlap"][0] if details["overlap"] else None,
         "required_family": family_gate.get("required_family"),
         "candidate_family": family_gate.get("candidate_family"),
+        "stage_one": {"status": "passed", "reason": stage_one["reason"]},
         "breakdown": _score_breakdown(
             primary_score=primary_score,
             stack_score=stack_score,

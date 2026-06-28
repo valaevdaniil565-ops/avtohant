@@ -22,7 +22,7 @@ from app.llm.prompts import (
     VACANCY_EXTRACTION_PROMPT,
     SPECIALIST_EXTRACTION_PROMPT,
 )
-from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
 from app.use_cases import matching as matching_use_cases
 
 log = logging.getLogger(__name__)
@@ -481,7 +481,7 @@ def on_message():
                 return (f"Загружен бенч в БД: {entity_id}", None)
 
             # vacancy -> match
-            own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+            own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL)
             visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
             with engine.begin() as c:
                 rows = c.execute(

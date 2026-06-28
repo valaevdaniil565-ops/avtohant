@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
 from app.use_cases import matching as matching_use_cases
 
 
@@ -48,7 +48,7 @@ def dashboard_activity_from_rows(
 
 def load_dashboard_activity(engine, *, days: int = 7) -> dict[str, list[object]]:
     safe_days = max(1, min(int(days or 7), 31))
-    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL)
     visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
     active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
     query = text(

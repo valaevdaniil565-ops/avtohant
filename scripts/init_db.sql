@@ -2,6 +2,17 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+CREATE TABLE IF NOT EXISTS specialty_catalog (
+  specialty_number INTEGER PRIMARY KEY,
+  role_dictionary_id VARCHAR(128) UNIQUE NOT NULL,
+  label VARCHAR(255) NOT NULL,
+  aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
+  group_name VARCHAR(255),
+  default_rates JSONB NOT NULL DEFAULT '{}'::jsonb,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- =========================
 -- vacancies
 -- =========================
@@ -10,6 +21,7 @@ CREATE TABLE IF NOT EXISTS vacancies (
   synthetic_id VARCHAR(64) UNIQUE,
 
   role              VARCHAR(255) NOT NULL,
+  specialty_number  INTEGER,
   stack             JSONB NOT NULL DEFAULT '[]'::jsonb,
   grade             VARCHAR(50),
   experience_years  INTEGER,
@@ -36,6 +48,7 @@ CREATE TABLE IF NOT EXISTS vacancies (
 CREATE INDEX IF NOT EXISTS idx_vacancies_status   ON vacancies(status);
 CREATE INDEX IF NOT EXISTS idx_vacancies_expires  ON vacancies(expires_at);
 CREATE INDEX IF NOT EXISTS idx_vacancies_synth    ON vacancies(synthetic_id);
+CREATE INDEX IF NOT EXISTS idx_vacancies_specialty_number ON vacancies(specialty_number);
 
 -- Векторный индекс (IVFFLAT): его имеет смысл создавать после наполнения и установки lists
 -- но для MVP можно создать сразу и позже пересоздать.
@@ -56,6 +69,7 @@ CREATE TABLE IF NOT EXISTS specialists (
   synthetic_id VARCHAR(64) UNIQUE,
 
   role              VARCHAR(255) NOT NULL,
+  specialty_number  INTEGER,
   stack             JSONB NOT NULL DEFAULT '[]'::jsonb,
   grade             VARCHAR(50),
   experience_years  INTEGER,
@@ -80,6 +94,7 @@ CREATE TABLE IF NOT EXISTS specialists (
 CREATE INDEX IF NOT EXISTS idx_specialists_status  ON specialists(status);
 CREATE INDEX IF NOT EXISTS idx_specialists_expires ON specialists(expires_at);
 CREATE INDEX IF NOT EXISTS idx_specialists_synth   ON specialists(synthetic_id);
+CREATE INDEX IF NOT EXISTS idx_specialists_specialty_number ON specialists(specialty_number);
 
 DO $$
 BEGIN

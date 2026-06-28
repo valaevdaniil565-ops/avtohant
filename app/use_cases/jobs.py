@@ -6,6 +6,7 @@ import math
 import os
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,6 +25,7 @@ from app.services.app_settings import (
     DIGEST_JOB_ENABLED_KEY,
     DIGEST_SCHEDULE_HOUR_KEY,
     DIGEST_SCHEDULE_MINUTE_KEY,
+    OWN_BENCH_DEFAULT_URL,
     OWN_BENCH_SOURCE_URL_KEY,
     PARTNER_BENCH_SOURCE_URLS_KEY,
     PARTNER_COMPANIES_SOURCE_URL_KEY,
@@ -54,6 +56,29 @@ _JOB_KINDS = {
     "partner_companies_sync",
     "digest",
 }
+
+
+@contextmanager
+def _source_fetcher_limits(*, max_items: int | None = None, max_bytes: int | None = None):
+    previous_items = os.environ.get("SOURCE_FETCHER_MAX_ITEMS")
+    previous_bytes = os.environ.get("SOURCE_FETCHER_MAX_BYTES")
+    try:
+        if max_items is not None:
+            current_items = int(previous_items or "0")
+            os.environ["SOURCE_FETCHER_MAX_ITEMS"] = str(max(current_items, int(max_items)))
+        if max_bytes is not None:
+            current_bytes = int(previous_bytes or "0")
+            os.environ["SOURCE_FETCHER_MAX_BYTES"] = str(max(current_bytes, int(max_bytes)))
+        yield
+    finally:
+        if previous_items is None:
+            os.environ.pop("SOURCE_FETCHER_MAX_ITEMS", None)
+        else:
+            os.environ["SOURCE_FETCHER_MAX_ITEMS"] = previous_items
+        if previous_bytes is None:
+            os.environ.pop("SOURCE_FETCHER_MAX_BYTES", None)
+        else:
+            os.environ["SOURCE_FETCHER_MAX_BYTES"] = previous_bytes
 
 
 @dataclass
@@ -573,42 +598,68 @@ def execute_job(engine, job: JobRecord, *, repo: Repo, ollama: OllamaClient, sou
     if job.kind == "partner_companies_sync":
         if source_fetcher is None:
             raise RuntimeError("source_fetcher is required for partner_companies_sync jobs")
-        source_url = str(payload.get("source_url") or "").strip()
-        extra_source_urls = [str(item or "").strip() for item in (payload.get("source_urls") or []) if str(item or "").strip()]
-        counts = extract_partner_company_counts_from_sheet(source_url, source_fetcher)
-        extracted_entries = extract_partner_company_sources_from_sheet(source_url, source_fetcher) if source_url else []
-        discovered_source_urls = [str(entry.get("source_url") or "").strip() for entry in extracted_entries]
-        unique_source_urls: list[str] = []
-        seen_urls: set[str] = set()
-        for candidate_url in [*discovered_source_urls, *extra_source_urls]:
-            normalized_url = str(candidate_url or "").strip()
-            if not normalized_url or normalized_url in seen_urls:
-                continue
-            seen_urls.add(normalized_url)
-            unique_source_urls.append(normalized_url)
-        if unique_source_urls:
-            set_json_list_setting(engine, PARTNER_BENCH_SOURCE_URLS_KEY, unique_source_urls)
-        upsert_partner_company_mentions(engine, counts, source_url=source_url)
-        processed_sources: list[str] = []
-        imported_specialists = 0
-        imported_errors: list[str] = []
-        for index, partner_url in enumerate(unique_source_urls, start=1):
-            try:
-                summary = import_use_cases.process_url_import(
-                    f"{job.id}-partner-{index}",
-                    engine=engine,
-                    repo=repo,
-                    ollama=ollama,
-                    source_fetcher=source_fetcher,
-                    url=partner_url,
-                    forced_type="BENCH",
-                    bench_origin="partner",
-                )
-                processed_sources.append(partner_url)
-                imported_specialists += int(summary.specialists or 0)
-                imported_errors.extend(summary.errors)
-            except Exception as exc:
-                imported_errors.append(f"{partner_url}: {type(exc).__name__}: {exc}")
+        max_items = int(os.getenv("PARTNER_BENCH_SOURCE_FETCHER_MAX_ITEMS", "1000") or "1000")
+        max_bytes = int(os.getenv("PARTNER_BENCH_SOURCE_FETCHER_MAX_BYTES", "25000000") or "25000000")
+        with _source_fetcher_limits(max_items=max_items, max_bytes=max_bytes):
+            source_url = str(payload.get("source_url") or "").strip()
+            extra_source_urls = [str(item or "").strip() for item in (payload.get("source_urls") or []) if str(item or "").strip()]
+            counts = extract_partner_company_counts_from_sheet(source_url, source_fetcher)
+            extracted_entries = extract_partner_company_sources_from_sheet(source_url, source_fetcher) if source_url else []
+            partner_name_by_url = {
+                str(entry.get("source_url") or "").strip(): str(entry.get("name") or "").strip()
+                for entry in extracted_entries
+                if str(entry.get("source_url") or "").strip() and str(entry.get("name") or "").strip()
+            }
+            discovered_source_urls = [str(entry.get("source_url") or "").strip() for entry in extracted_entries]
+            unique_source_urls: list[str] = []
+            seen_urls: set[str] = set()
+            for candidate_url in [*discovered_source_urls, *extra_source_urls]:
+                normalized_url = str(candidate_url or "").strip()
+                if not normalized_url or normalized_url in seen_urls:
+                    continue
+                seen_urls.add(normalized_url)
+                unique_source_urls.append(normalized_url)
+            if unique_source_urls:
+                set_json_list_setting(engine, PARTNER_BENCH_SOURCE_URLS_KEY, unique_source_urls)
+            upsert_partner_company_mentions(engine, counts, source_url=source_url)
+            processed_sources: list[str] = []
+            imported_specialists = 0
+            imported_errors: list[str] = []
+            for index, partner_url in enumerate(unique_source_urls, start=1):
+                try:
+                    summary = import_use_cases.process_url_import(
+                        f"{job.id}-partner-{index}",
+                        engine=engine,
+                        repo=repo,
+                        ollama=ollama,
+                        source_fetcher=source_fetcher,
+                        url=partner_url,
+                        forced_type="BENCH",
+                        bench_origin="partner",
+                    )
+                    partner_name = partner_name_by_url.get(partner_url)
+                    if partner_name:
+                        with engine.begin() as connection:
+                            connection.execute(
+                                text(
+                                    """
+                                    UPDATE sources
+                                    SET source_meta = COALESCE(source_meta, '{}'::jsonb)
+                                      || jsonb_build_object(
+                                           'partner_company', CAST(:partner_name AS text),
+                                           'partner_source_url', CAST(:partner_url AS text)
+                                         )
+                                    WHERE entity_type='specialist'
+                                      AND COALESCE(external_url, source_meta->>'external_url') = CAST(:partner_url AS text)
+                                    """
+                                ),
+                                {"partner_name": partner_name, "partner_url": partner_url},
+                            )
+                    processed_sources.append(partner_url)
+                    imported_specialists += int(summary.specialists or 0)
+                    imported_errors.extend(summary.errors)
+                except Exception as exc:
+                    imported_errors.append(f"{partner_url}: {type(exc).__name__}: {exc}")
         return {
             "source_url": source_url,
             "source_urls": unique_source_urls,
@@ -657,7 +708,12 @@ def schedule_interval_jobs(engine) -> list[JobRecord]:
     queued: list[JobRecord] = []
     now_utc = datetime.now(timezone.utc)
 
-    own_source_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+    own_source_url = get_effective_setting(
+        engine,
+        OWN_BENCH_SOURCE_URL_KEY,
+        "OWN_BENCH_SOURCE_URL",
+        OWN_BENCH_DEFAULT_URL,
+    )
     own_interval_min = max(5, int(os.getenv("OWN_BENCH_SYNC_INTERVAL_MIN", "240")))
     own_autosync_enabled = os.getenv("OWN_BENCH_AUTOSYNC_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
     if own_source_url and own_autosync_enabled:

@@ -7,6 +7,7 @@ from typing import Iterable
 from sqlalchemy import text
 
 from app.integrations.mcp_source_fetcher.client import MCPSourceFetcherClient
+from app.integrations.mcp_source_fetcher.url_router import classify_url
 
 
 _COMPANY_FIELD_RE = re.compile(
@@ -78,17 +79,22 @@ def ensure_partner_companies_table(engine) -> None:
 
 
 def load_partner_company_names(engine) -> list[str]:
-    with engine.begin() as c:
-        rows = c.execute(
-            text(
-                """
-                SELECT canonical_name
-                FROM partner_companies
-                WHERE mentions_count > 0
-                ORDER BY mentions_count DESC, canonical_name ASC
-                """
-            )
-        ).scalars().all()
+    try:
+        with engine.begin() as c:
+            rows = c.execute(
+                text(
+                    """
+                    SELECT canonical_name
+                    FROM partner_companies
+                    WHERE mentions_count > 0
+                    ORDER BY mentions_count DESC, canonical_name ASC
+                    """
+                )
+            ).scalars().all()
+    except Exception:
+        # This cache is only a hint for partner-name detection. If old local DB
+        # rows contain broken encoding, imports must continue without it.
+        return []
     return [str(x).strip() for x in rows if str(x).strip()]
 
 
@@ -112,9 +118,10 @@ def upsert_partner_company_mentions(
     )
     with engine.begin() as c:
         for name, cnt in counts.items():
-            if not name or cnt <= 0:
+            safe_name = _db_safe_text(str(name or ""), max_len=255)
+            if not safe_name or cnt <= 0:
                 continue
-            c.execute(q, {"name": name, "cnt": int(cnt), "src": source_url})
+            c.execute(q, {"name": safe_name, "cnt": int(cnt), "src": _db_safe_text(source_url, max_len=1024)})
 
 
 def detect_partner_company_mention(text_in: str, partner_names: Iterable[str]) -> str | None:
@@ -220,13 +227,13 @@ def _extract_registry_partner_name(text_in: str) -> str:
 
 def _extract_registry_partner_source_url(text_in: str) -> str:
     lines = [line.strip() for line in str(text_in or "").splitlines() if line.strip()]
-    preferred_labels = ("резюме", "https://firecode.ru/cv")
+    preferred_labels = ("резюме", "resume", "cv", "ссылка на резюме", "https://firecode.ru/cv")
     fallback_urls: list[str] = []
 
     for line in lines:
         if ":" not in line:
             urls = _URL_RE.findall(line)
-            fallback_urls.extend(urls)
+            fallback_urls.extend(url for url in urls if _is_supported_partner_source_url(url))
             continue
 
         left, right = line.split(":", 1)
@@ -235,11 +242,26 @@ def _extract_registry_partner_source_url(text_in: str) -> str:
         urls = _URL_RE.findall(value)
         if not urls:
             continue
-        if any(marker in label for marker in preferred_labels):
-            return urls[0]
-        fallback_urls.extend(urls)
+        supported_urls = [url for url in urls if _is_supported_partner_source_url(url)]
+        if any(marker in label for marker in preferred_labels) and supported_urls:
+            return supported_urls[0]
+        fallback_urls.extend(supported_urls)
 
     return fallback_urls[0] if fallback_urls else ""
+
+
+def _is_supported_partner_source_url(url: str) -> bool:
+    return classify_url(url) in {
+        "google_sheet",
+        "google_doc",
+        "google_drive_file",
+        "yandex_disk_public",
+        "direct_pdf",
+        "direct_docx",
+        "direct_xlsx",
+        "direct_csv",
+        "direct_txt",
+    }
 
 
 def _normalize_company_name(v: str) -> str:
@@ -260,3 +282,15 @@ def _normalize_company_name(v: str) -> str:
     if len(s) < 2:
         return ""
     return s
+
+
+def _db_safe_text(value: str | None, *, max_len: int) -> str | None:
+    if value is None:
+        return None
+    text_value = str(value).strip()
+    if not text_value:
+        return ""
+    try:
+        return text_value.encode("cp1251", errors="ignore").decode("cp1251").strip()[:max_len]
+    except Exception:
+        return text_value[:max_len]

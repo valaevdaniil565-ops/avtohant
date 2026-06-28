@@ -10,9 +10,10 @@ from typing import Any, Optional
 
 from sqlalchemy import create_engine, text
 
-from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
 from app.services.grade_catalog import normalize_grade
-from app.services.role_catalog import load_role_dictionary, map_role
+from app.services.role_catalog import default_rate_for_role_mapping, ensure_specialty_catalog, load_role_dictionary, map_role
+from app.services.text_safety import normalize_payload_for_storage, normalize_text_for_storage
 from app.services.vacancy_lifecycle import resolve_vacancy_expires_at
 from app.use_cases import matching as matching_use_cases
 
@@ -30,12 +31,12 @@ def generate_synthetic_id(role: str, stack: list[str], grade: Optional[str], rat
 
 
 def generate_specialist_synthetic_id(data: dict[str, Any]) -> str:
-    resume_url = str(data.get("resume_url") or data.get("cv_url") or "").strip().lower()
+    resume_url = _real_url(data.get("resume_url") or data.get("cv_url")).lower()
     if not resume_url:
         source_urls = data.get("source_urls") or []
         if isinstance(source_urls, list):
             for value in source_urls:
-                candidate = str(value or "").strip().lower()
+                candidate = _real_url(value).lower()
                 if candidate:
                     resume_url = candidate
                     break
@@ -52,6 +53,11 @@ def generate_specialist_synthetic_id(data: dict[str, Any]) -> str:
 
     rate_hint = data.get("rate_min") or data.get("rate_max")
     return generate_synthetic_id(str(data.get("role") or ""), list(data.get("stack") or []), data.get("grade"), rate_hint)
+
+
+def _real_url(value: Any) -> str:
+    candidate = str(value or "").strip()
+    return candidate if candidate.lower().startswith(("http://", "https://")) else ""
 
 
 def build_search_text(entity: dict) -> str:
@@ -97,10 +103,13 @@ class Repo:
         status: str,
         expires_days: int = 30,
     ) -> str:
-        data = dict(data or {})
+        data = normalize_payload_for_storage(dict(data or {}))
+        original_text = normalize_text_for_storage(original_text) or ""
         stack = data.get("stack") or []
+        role_entries = load_role_dictionary(self.engine)
+        ensure_specialty_catalog(self.engine, role_entries)
         role_mapping = map_role(
-            load_role_dictionary(self.engine),
+            role_entries,
             role=data.get("role"),
             description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
             stack=stack,
@@ -116,6 +125,11 @@ class Repo:
         stack = data.get("stack") or []
         grade = normalize_grade(data.get("grade"))
         data["grade"] = grade
+        data["specialty_number"] = role_mapping.get("specialty_number")
+        if not data.get("rate_min") and not data.get("rate_max"):
+            default_rate = default_rate_for_role_mapping(role_entries, role_mapping, grade)
+            if default_rate:
+                data["rate_max"] = default_rate
         exp = data.get("experience_years_min")
         if data.get("experience_years_min") == data.get("experience_years_max"):
             exp = data.get("experience_years_min")
@@ -130,12 +144,12 @@ class Repo:
         q = text(
             """
             INSERT INTO vacancies(
-              synthetic_id, role, stack, grade, experience_years,
+              synthetic_id, role, specialty_number, stack, grade, experience_years,
               rate_min, rate_max, currency, company, location,
               description, original_text, embedding, status, expires_at, close_reason, closed_at
             )
             VALUES (
-              CAST(:syn AS varchar), CAST(:role AS text), CAST(:stack AS jsonb), CAST(:grade AS varchar), :exp,
+              CAST(:syn AS varchar), CAST(:role AS text), :specialty_number, CAST(:stack AS jsonb), CAST(:grade AS varchar), :exp,
               :rmin, :rmax, COALESCE(CAST(:cur AS varchar), 'RUB'), CAST(:company AS text), CAST(:loc AS text),
               CAST(:desc AS text), CAST(:orig AS text),
               CASE WHEN CAST(:emb AS text) IS NULL THEN NULL ELSE CAST(CAST(:emb AS text) AS vector) END,
@@ -155,6 +169,7 @@ class Repo:
                     THEN EXCLUDED.stack
                     ELSE vacancies.stack
                   END,
+                  specialty_number = COALESCE(EXCLUDED.specialty_number, vacancies.specialty_number),
                   grade = COALESCE(EXCLUDED.grade, vacancies.grade),
                   experience_years = COALESCE(EXCLUDED.experience_years, vacancies.experience_years),
                   rate_min = COALESCE(EXCLUDED.rate_min, vacancies.rate_min),
@@ -182,6 +197,7 @@ class Repo:
                 {
                     "syn": syn,
                     "role": role,
+                    "specialty_number": data.get("specialty_number"),
                     "stack": json.dumps(stack),
                     "grade": grade,
                     "exp": exp,
@@ -208,9 +224,13 @@ class Repo:
         status: str,
         expires_days: int = 30,
     ) -> str:
+        data = normalize_payload_for_storage(dict(data or {}))
+        original_text = normalize_text_for_storage(original_text) or ""
         stack = data.get("stack") or []
+        role_entries = load_role_dictionary(self.engine)
+        ensure_specialty_catalog(self.engine, role_entries)
         role_mapping = map_role(
-            load_role_dictionary(self.engine),
+            role_entries,
             role=data.get("role"),
             description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
             stack=stack,
@@ -227,6 +247,13 @@ class Repo:
         role = data.get("role") or "Unknown"
         grade = normalize_grade(data.get("grade"))
         data["grade"] = grade
+        data["specialty_number"] = role_mapping.get("specialty_number")
+        if not data.get("rate_min") and not data.get("rate_max"):
+            default_rate = default_rate_for_role_mapping(role_entries, role_mapping, grade)
+            if default_rate:
+                data["rate_max"] = default_rate
+        if role == "Unknown" or not grade or not (data.get("rate_min") or data.get("rate_max")):
+            status = "hidden"
         exp = data.get("experience_years_min")
         if data.get("experience_years_min") == data.get("experience_years_max"):
             exp = data.get("experience_years_min")
@@ -239,13 +266,13 @@ class Repo:
         q = text(
             """
             INSERT INTO specialists(
-              synthetic_id, role, stack, grade, experience_years,
+              synthetic_id, role, specialty_number, stack, grade, experience_years,
               rate_min, rate_max, currency, location,
               is_internal,
               description, original_text, embedding, status, expires_at, hired_at
             )
             VALUES (
-              CAST(:syn AS varchar), CAST(:role AS text), CAST(:stack AS jsonb), CAST(:grade AS varchar), :exp,
+              CAST(:syn AS varchar), CAST(:role AS text), :specialty_number, CAST(:stack AS jsonb), CAST(:grade AS varchar), :exp,
               :rmin, :rmax, COALESCE(CAST(:cur AS varchar), 'RUB'), CAST(:loc AS text),
               :is_internal,
               CAST(:desc AS text), CAST(:orig AS text),
@@ -256,6 +283,7 @@ class Repo:
             )
             ON CONFLICT(synthetic_id) DO UPDATE
               SET role = EXCLUDED.role,
+                  specialty_number = EXCLUDED.specialty_number,
                   stack = EXCLUDED.stack,
                   grade = EXCLUDED.grade,
                   experience_years = EXCLUDED.experience_years,
@@ -280,6 +308,7 @@ class Repo:
                 {
                     "syn": syn,
                     "role": role,
+                    "specialty_number": data.get("specialty_number"),
                     "stack": json.dumps(stack),
                     "grade": grade,
                     "exp": exp,
@@ -345,7 +374,7 @@ class Repo:
             )
 
     def search_specialists(self, query_emb: Optional[list[float]], query_text: str, limit: int = 10) -> list[SearchHit]:
-        own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+        own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL) or ""
         visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
         if query_emb and len(query_emb) == VECTOR_DIM:
             emb_json = json.dumps(query_emb)
@@ -565,7 +594,7 @@ class Repo:
             if table == "specialists":
                 where = f"WHERE {matching_use_cases._visible_specialist_filter_sql('s')}"
                 table_sql = "specialists s"
-                params["own_url"] = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+                params["own_url"] = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL) or ""
             else:
                 where = f"WHERE {matching_use_cases._active_vacancy_filter_sql('v')}"
                 table_sql = "vacancies v"
@@ -583,7 +612,7 @@ class Repo:
             q = text("SELECT * FROM sources ORDER BY created_at DESC")
             params: dict[str, Any] = {}
         else:
-            own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+            own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL) or ""
             q = text(
                 f"""
                 SELECT s.*
@@ -607,7 +636,7 @@ class Repo:
             q = text("SELECT * FROM matches ORDER BY created_at DESC")
             params: dict[str, Any] = {}
         else:
-            own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+            own_url = get_effective_setting(self.engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL) or ""
             q = text(
                 f"""
                 SELECT m.*

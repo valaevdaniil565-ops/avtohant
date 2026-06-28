@@ -9,7 +9,7 @@ from sqlalchemy import text
 from app.db.repo import build_search_text
 from app.services.grade_catalog import normalize_grade
 from app.services.role_catalog import load_role_dictionary, map_role
-from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_setting
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting, get_setting
 from app.use_cases import matching as matching_use_cases
 
 _MOJIBAKE_RE = re.compile(r"[ÐÑ�]|вЂ|[Ѐ-ЏЌќѓµ¶°·№‚“”]")
@@ -577,6 +577,7 @@ def _entity_select(table: str, *, include_company: bool = False, include_interna
         SELECT
           e.id,
           e.role,
+          e.specialty_number,
           e.stack::text AS stack,
           e.grade,
           e.experience_years,
@@ -825,6 +826,7 @@ def list_managed_entities(
                     "title": _clean_text(item.get("company")) or _clean_text(item.get("canonical_role")) or _clean_text(item.get("role")) or "—",
                     "role": _clean_text(item.get("role")) or "—",
                     "canonical_role": _clean_text(item.get("canonical_role")) or None,
+                    "specialty_number": item.get("specialty_number"),
                     "grade": _clean_text(item.get("grade")) or None,
                     "rate": _format_rate_value(item.get("rate_min"), item.get("rate_max"), item.get("currency")),
                     "location": _clean_text(item.get("location")) or None,
@@ -853,6 +855,7 @@ def list_managed_entities(
                 or "—",
                 "role": _clean_text(item.get("role")) or "—",
                 "canonical_role": _clean_text(item.get("canonical_role")) or None,
+                "specialty_number": item.get("specialty_number"),
                 "grade": _clean_text(item.get("grade")) or None,
                 "rate": _format_rate_value(item.get("rate_min"), item.get("rate_max"), item.get("currency")),
                 "location": _clean_text(item.get("location")) or None,
@@ -878,6 +881,7 @@ def get_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str,
             "title": _clean_text(item.get("company")) or _clean_text(item.get("canonical_role")) or _clean_text(item.get("role")) or "—",
             "role": _clean_text(item.get("role")) or "—",
             "canonical_role": _clean_text(item.get("canonical_role")) or None,
+            "specialty_number": item.get("specialty_number"),
             "grade": _clean_text(item.get("grade")) or None,
             "rate": _format_rate_value(item.get("rate_min"), item.get("rate_max"), item.get("currency")),
             "location": _clean_text(item.get("location")) or None,
@@ -902,6 +906,7 @@ def get_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str,
         or "—",
         "role": _clean_text(item.get("role")) or "—",
         "canonical_role": _clean_text(item.get("canonical_role")) or None,
+        "specialty_number": item.get("specialty_number"),
         "grade": _clean_text(item.get("grade")) or None,
         "rate": _format_rate_value(item.get("rate_min"), item.get("rate_max"), item.get("currency")),
         "location": _clean_text(item.get("location")) or None,
@@ -1024,7 +1029,7 @@ def list_sources_for_entity(engine, entity_type: str, entity_id: str) -> list[di
 
 
 def _resolve_own_bench_url(engine) -> str:
-    return str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+    return get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL)
 
 
 def get_vacancy_matches(engine, ollama, vacancy_id: str, *, limit: int = 20) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:

@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 
 OWN_BENCH_SOURCE_URL_KEY = "own_bench_source_url"
+OWN_BENCH_DEFAULT_URL = "https://disk.360.yandex.ru/i/Az1YZ4V0D1jx2g"
 OWN_BENCH_SYNC_LAST_SUCCESS_AT_KEY = "own_bench_sync_last_success_at"
 OWN_BENCH_SYNC_LAST_ERROR_KEY = "own_bench_sync_last_error"
 OWN_BENCH_SYNC_LAST_STATS_KEY = "own_bench_sync_last_stats"

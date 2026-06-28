@@ -10,7 +10,7 @@ router = APIRouter()
 
 
 @router.get("", response_model=VacancyListResponse)
-def list_vacancies_endpoint(limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)) -> VacancyListResponse:
+def list_vacancies_endpoint(limit: int = Query(default=50, ge=1, le=1000), offset: int = Query(default=0, ge=0)) -> VacancyListResponse:
     engine = get_engine()
     items = [VacancyItem(**normalize_row(row)) for row in list_vacancies(engine, limit=limit, offset=offset)]
     total = count_vacancies(engine)

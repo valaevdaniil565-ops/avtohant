@@ -23,6 +23,7 @@ from app.pipeline import build_fallback_specialist_item, build_fallback_vacancy_
 from app.services.availability import resolve_specialist_is_available
 from app.services.link_extraction import extract_external_urls
 from app.services.partner_companies import detect_partner_company_mention, load_partner_company_names, upsert_partner_company_mentions
+from app.services.text_safety import normalize_payload_for_storage, normalize_text_for_storage
 from app.use_cases import extraction as extraction_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases import source_trace as source_trace_use_cases
@@ -61,10 +62,20 @@ class TraceContext:
 
 
 def _safe_embed(ollama: OllamaClient, text_value: str) -> list[float] | None:
+    if _env_flag("SKIP_EMBEDDINGS"):
+        return None
     try:
         return ollama.embed(text_value)
     except Exception:
         return None
+
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _import_matching_enabled() -> bool:
+    return not _env_flag("SKIP_IMPORT_MATCHING")
 
 
 def _synthetic_channel_id(job_id: str) -> int:
@@ -139,6 +150,8 @@ def _load_external_resume_text(
     resume_url: str,
     cache: dict[str, str],
 ) -> str:
+    if _env_flag("SKIP_EXTERNAL_RESUME_FETCH"):
+        return ""
     normalized_url = str(resume_url or "").strip()
     if not source_fetcher or not normalized_url:
         return ""
@@ -400,7 +413,9 @@ def _process_units(
     trace_edited_at = trace_context.edited_at if trace_context else None
     trace_raw_entities = trace_context.raw_entities if trace_context else None
     for unit_idx, unit in enumerate(units, start=1):
-        raw_unit_text = str(unit["text"])
+        raw_unit_text = normalize_text_for_storage(str(unit["text"])) or ""
+        if isinstance(unit.get("source_meta"), dict):
+            unit["source_meta"] = normalize_payload_for_storage(unit.get("source_meta"))
         normalized_unit_text = normalize_short_bench_line(raw_unit_text)
         pre_rule = pre_classify_bench_line(normalized_unit_text)
         partner_hit = detect_partner_company_mention(normalized_unit_text, partner_names)
@@ -490,6 +505,7 @@ def _process_units(
                 items = [build_fallback_vacancy_item(pre)]
             for idx, item in enumerate(items, start=1):
                 item = extraction_use_cases.normalize_vacancy_item(item, raw_unit_text)
+                item = normalize_payload_for_storage(item)
                 if trace_message_date:
                     item["published_at"] = trace_message_date
                     item["message_date"] = trace_message_date
@@ -522,7 +538,7 @@ def _process_units(
                     external_locator=unit.get("external_locator"),
                     source_meta=common_source_meta,
                 )
-                if not is_closed:
+                if not is_closed and _import_matching_enabled():
                     hits = matching_use_cases.search_specialists(
                         engine,
                         embedding,
@@ -542,7 +558,9 @@ def _process_units(
             resume_url = _extract_resume_url(structured_fields, raw_unit_text)
             resume_text = _load_external_resume_text(source_fetcher, resume_url, resume_cache)
             if resume_text:
-                enriched_raw_unit_text = _compose_external_text(raw_unit_text, resume_text, resume_url, "resume", None)
+                enriched_raw_unit_text = normalize_text_for_storage(
+                    _compose_external_text(raw_unit_text, resume_text, resume_url, "resume", None)
+                ) or raw_unit_text
             if structured_fields and unit_entity_hint == "BENCH":
                 items = [extraction_use_cases.build_structured_specialist_item(structured_fields, enriched_raw_unit_text)]
             else:
@@ -553,6 +571,7 @@ def _process_units(
             if not items:
                 items = [build_fallback_specialist_item(pre)]
             for idx, item in enumerate(items, start=1):
+                item = normalize_payload_for_storage(item)
                 is_available = resolve_specialist_is_available(item, enriched_raw_unit_text)
                 item["is_available"] = is_available
                 if bench_origin == "own":
@@ -581,7 +600,7 @@ def _process_units(
                     external_locator=unit.get("external_locator"),
                     source_meta=common_source_meta,
                 )
-                if is_available:
+                if is_available and _import_matching_enabled():
                     hits = matching_use_cases.search_vacancies(
                         engine,
                         embedding,

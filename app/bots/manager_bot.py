@@ -57,7 +57,7 @@ from app.integrations.mcp_source_fetcher.normalizers import (
 )
 from app.integrations.mcp_source_fetcher.schemas import NormalizedItem
 from app.services.availability import resolve_specialist_is_available
-from app.services.role_catalog import load_role_dictionary, map_role
+from app.services.role_catalog import default_rate_for_role_mapping, ensure_specialty_catalog, load_role_dictionary, map_role
 from app.services.app_settings import (
     OWN_BENCH_SOURCE_URL_KEY,
     OWN_BENCH_SYNC_LAST_ERROR_KEY,
@@ -1031,7 +1031,28 @@ def upsert_specialist(
     stack = _sanitize_stack_values(data.get("stack")) or _sanitize_stack_values(data.get("role"))
     role = _coerce_entity_role(data.get("role"), stack=stack, raw_unit_text=original_text, kind="BENCH")
     stack = stack or ([role] if role != "Unknown" else [])
+    role_entries = load_role_dictionary(engine)
+    ensure_specialty_catalog(engine, role_entries)
+    role_mapping = map_role(
+        role_entries,
+        role=role,
+        description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
+        stack=stack,
+    )
+    if role_mapping.get("role_mapped") and role_mapping.get("canonical_role"):
+        role = str(role_mapping["canonical_role"]).strip()
+        data = {**data, "role": role}
+    else:
+        role = "Unknown"
+        data = {**data, "role": role}
+        status = "hidden"
     grade = _truncate_text(data.get("grade"), 50)
+    if not data.get("rate_min") and not data.get("rate_max"):
+        default_rate = default_rate_for_role_mapping(role_entries, role_mapping, grade)
+        if default_rate:
+            data["rate_max"] = default_rate
+    if role == "Unknown" or not grade or not (data.get("rate_min") or data.get("rate_max")):
+        status = "hidden"
 
     exp = data.get("experience_years_min")
     if data.get("experience_years_min") and data.get("experience_years_min") == data.get("experience_years_max"):
@@ -1049,12 +1070,12 @@ def upsert_specialist(
     q = text(
         """
         INSERT INTO specialists(
-          synthetic_id, role, stack, grade, experience_years,
+          synthetic_id, role, specialty_number, stack, grade, experience_years,
           rate_min, rate_max, currency, location,
           description, original_text, embedding, status, expires_at, hired_at, is_internal
         )
         VALUES (
-          :syn, :role, CAST(:stack AS jsonb), :grade, :exp,
+          :syn, :role, :specialty_number, CAST(:stack AS jsonb), :grade, :exp,
           :rmin, :rmax, :cur, :loc,
           :desc, :orig,
           CAST(:emb AS vector),
@@ -1065,6 +1086,7 @@ def upsert_specialist(
         )
         ON CONFLICT(synthetic_id) DO UPDATE SET
           updated_at=NOW(),
+          specialty_number = COALESCE(EXCLUDED.specialty_number, specialists.specialty_number),
           is_internal = (specialists.is_internal OR EXCLUDED.is_internal)
         RETURNING id
         """
@@ -1076,6 +1098,7 @@ def upsert_specialist(
             {
                 "syn": syn,
                 "role": role,
+                "specialty_number": role_mapping.get("specialty_number"),
                 "stack": json.dumps(stack),
                 "grade": grade,
                 "exp": exp,
@@ -1102,6 +1125,7 @@ def ensure_sources_extra_columns(engine) -> None:
         "ALTER TABLE sources ADD COLUMN IF NOT EXISTS external_kind VARCHAR(64)",
         "ALTER TABLE sources ADD COLUMN IF NOT EXISTS external_locator VARCHAR(128)",
         "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS is_internal BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS specialty_number INTEGER",
         "ALTER TABLE channels ADD COLUMN IF NOT EXISTS source_kind VARCHAR(20) DEFAULT 'chat'",
     ]
     with engine.begin() as c:

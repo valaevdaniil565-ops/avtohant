@@ -21,7 +21,7 @@ from app.pipeline import build_fallback_specialist_item, preprocess_for_llm
 from app.services.availability import resolve_specialist_is_available
 from app.services.grade_catalog import normalize_grade
 from app.services.link_extraction import extract_external_urls
-from app.services.role_catalog import load_role_dictionary, map_role
+from app.services.role_catalog import default_rate_for_role_mapping, ensure_specialty_catalog, load_role_dictionary, map_role
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +61,7 @@ def ensure_own_specialists_registry_table(engine) -> None:
         "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS last_error TEXT",
         "ALTER TABLE own_specialists_registry ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ",
         "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS is_internal BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS specialty_number INTEGER",
     ]
     with engine.begin() as c:
         for q in ddl:
@@ -857,8 +858,10 @@ def _upsert_internal_specialist(
     data = dict(data or {})
     role = data.get("role") or "Unknown"
     stack = data.get("stack") or []
+    role_entries = load_role_dictionary(engine)
+    ensure_specialty_catalog(engine, role_entries)
     role_mapping = map_role(
-        load_role_dictionary(engine),
+        role_entries,
         role=role,
         description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
         stack=stack,
@@ -876,6 +879,13 @@ def _upsert_internal_specialist(
     grade = data.get("grade")
     grade = normalize_grade(grade)
     data["grade"] = grade
+    data["specialty_number"] = role_mapping.get("specialty_number")
+    if not data.get("rate_min") and not data.get("rate_max"):
+        default_rate = default_rate_for_role_mapping(role_entries, role_mapping, grade)
+        if default_rate:
+            data["rate_max"] = default_rate
+    if role == "Unknown" or not grade or not (data.get("rate_min") or data.get("rate_max")):
+        status = "hidden"
     exp = data.get("experience_years_min")
     if data.get("experience_years_min") == data.get("experience_years_max"):
         exp = data.get("experience_years_min")
@@ -889,12 +899,12 @@ def _upsert_internal_specialist(
     q = text(
         """
         INSERT INTO specialists(
-          synthetic_id, role, stack, grade, experience_years,
+          synthetic_id, role, specialty_number, stack, grade, experience_years,
           rate_min, rate_max, currency, location,
           description, original_text, embedding, status, expires_at, hired_at, is_internal
         )
         VALUES (
-          :syn, :role, CAST(:stack AS jsonb), :grade, :exp,
+          :syn, :role, :specialty_number, CAST(:stack AS jsonb), :grade, :exp,
           :rmin, :rmax, :cur, :loc,
           :desc, :orig,
           CAST(:emb AS vector),
@@ -905,6 +915,7 @@ def _upsert_internal_specialist(
         )
         ON CONFLICT(synthetic_id) DO UPDATE SET
           role = EXCLUDED.role,
+          specialty_number = EXCLUDED.specialty_number,
           stack = EXCLUDED.stack,
           grade = EXCLUDED.grade,
           experience_years = EXCLUDED.experience_years,
@@ -929,6 +940,7 @@ def _upsert_internal_specialist(
             {
                 "syn": syn,
                 "role": role,
+                "specialty_number": data.get("specialty_number"),
                 "stack": json.dumps(stack),
                 "grade": grade,
                 "exp": exp,

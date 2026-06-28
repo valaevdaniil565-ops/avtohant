@@ -7,6 +7,7 @@ from app.services.app_settings import (
     DIGEST_JOB_ENABLED_KEY,
     DIGEST_SCHEDULE_HOUR_KEY,
     DIGEST_SCHEDULE_MINUTE_KEY,
+    OWN_BENCH_DEFAULT_URL,
     OWN_BENCH_SOURCE_URL_KEY,
     PARTNER_BENCH_SOURCE_URLS_KEY,
     PARTNER_COMPANIES_SOURCE_URL_KEY,
@@ -37,7 +38,7 @@ from backend.app.db.session import get_engine
 router = APIRouter()
 
 _SETTINGS_DEFAULTS: dict[str, tuple[str, str, str]] = {
-    OWN_BENCH_SOURCE_URL_KEY: ("OWN_BENCH_SOURCE_URL", "", "db"),
+    OWN_BENCH_SOURCE_URL_KEY: ("OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL, "db_or_env"),
     PARTNER_COMPANIES_SOURCE_URL_KEY: ("PARTNER_COMPANIES_SOURCE_URL", PARTNER_COMPANIES_REGISTRY_DEFAULT_URL, "db_or_env"),
     PARTNER_BENCH_SOURCE_URLS_KEY: ("", "[]", "db"),
     DIGEST_SCHEDULE_HOUR_KEY: ("DIGEST_SCHEDULE_HOUR", "16", "db_or_env"),
@@ -109,7 +110,7 @@ def update_role_dictionary(payload: RoleDictionaryUpdateRequest) -> RoleDictiona
 def list_settings_entities(
     entity_type: str = Query(pattern="^(vacancy|specialist)$"),
     bench_scope: str = Query(default="all", pattern="^(all|own|partner)$"),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ) -> ManagedEntityListResponse:
     items = [

@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
-from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
 from app.use_cases import matching as matching_use_cases
 
 MSK = ZoneInfo("Europe/Moscow")
@@ -17,7 +17,7 @@ def fetch_digest_rows(engine, table: str, ts_column: str, window_start: datetime
     extra_where = ""
     if ts_column == "updated_at":
         extra_where = "AND e.created_at < :window_start AND e.updated_at > e.created_at"
-    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL)
     visibility_where = (
         matching_use_cases._active_vacancy_filter_sql("e")
         if table == "vacancies"

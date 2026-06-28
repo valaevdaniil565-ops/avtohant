@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.services.app_settings import ensure_app_settings_table
 from app.services.audit_log import ensure_audit_log_table
+from app.services.role_catalog import ensure_specialty_catalog, load_role_dictionary
 from app.use_cases.jobs import ensure_jobs_table
 from backend.app.api.router import api_router
 from backend.app.core.config import get_backend_settings
@@ -88,6 +89,7 @@ async def lifespan(_: FastAPI):
         ensure_jobs_table(engine)
         ensure_app_settings_table(engine)
         ensure_audit_log_table(engine)
+        ensure_specialty_catalog(engine, load_role_dictionary(engine))
     except Exception:
         logger.exception("Backend started without database bootstrap. Check DATABASE_URL and Postgres availability.")
     yield

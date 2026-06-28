@@ -27,6 +27,7 @@ from app.services.app_settings import (
     get_effective_setting,
     get_json_list_setting,
     get_setting,
+    OWN_BENCH_DEFAULT_URL,
 )
 from app.services.partner_companies import extract_partner_company_sources_from_sheet
 from app.services.audit_log import write_audit_event
@@ -350,7 +351,12 @@ def _parse_embedding_text(value: object) -> list[float]:
 
 
 def _load_counts(engine) -> dict[str, int]:
-    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+    own_url = get_effective_setting(
+        engine,
+        OWN_BENCH_SOURCE_URL_KEY,
+        "OWN_BENCH_SOURCE_URL",
+        OWN_BENCH_DEFAULT_URL,
+    )
     visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
     active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
     query = text(
@@ -459,7 +465,12 @@ def _select_matching_candidates(
 
 def _prune_stale_matches(engine) -> int:
     ensure_own_specialists_registry_table(engine)
-    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "") or ""
+    own_url = get_effective_setting(
+        engine,
+        OWN_BENCH_SOURCE_URL_KEY,
+        "OWN_BENCH_SOURCE_URL",
+        OWN_BENCH_DEFAULT_URL,
+    )
     visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
     active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
     query = text(
@@ -631,7 +642,12 @@ def _repair_saved_vacancy_for_matching(engine, vacancy: dict[str, object]) -> di
 
 def _rebuild_matching_now(engine, *, limit: int = FULL_REFRESH_LIMIT) -> MatchingRebuildResponse:
     ensure_own_specialists_registry_table(engine)
-    own_bench_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+    own_bench_url = get_effective_setting(
+        engine,
+        OWN_BENCH_SOURCE_URL_KEY,
+        "OWN_BENCH_SOURCE_URL",
+        OWN_BENCH_DEFAULT_URL,
+    )
     specialists = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=own_bench_url)
     processed_vacancies = 0
     updated_matches = 0
@@ -777,7 +793,12 @@ def get_admin_overview() -> AdminOverviewResponse:
 @router.post("/jobs/own-bench-sync", response_model=ImportJobAcceptedResponse)
 def run_own_bench_sync() -> ImportJobAcceptedResponse:
     engine = get_engine()
-    source_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+    source_url = get_effective_setting(
+        engine,
+        OWN_BENCH_SOURCE_URL_KEY,
+        "OWN_BENCH_SOURCE_URL",
+        OWN_BENCH_DEFAULT_URL,
+    )
     if not source_url:
         raise HTTPException(status_code=400, detail="own_bench_source_url_not_configured")
     job = enqueue_own_bench_sync(engine, source_url=source_url, reason="manual_api")
@@ -1028,7 +1049,12 @@ def refresh_full(background_tasks: BackgroundTasks, limit: int = FULL_REFRESH_LI
     partner_sync_job_id: str | None = None
 
     try:
-        source_url = str(get_setting(engine, OWN_BENCH_SOURCE_URL_KEY) or "").strip()
+        source_url = get_effective_setting(
+            engine,
+            OWN_BENCH_SOURCE_URL_KEY,
+            "OWN_BENCH_SOURCE_URL",
+            OWN_BENCH_DEFAULT_URL,
+        )
         if source_url:
             own_bench_job = enqueue_own_bench_sync(engine, source_url=source_url, reason="full_refresh")
             own_bench_job = _execute_admin_job_inline(engine, own_bench_job, event_prefix="own_bench_sync")
