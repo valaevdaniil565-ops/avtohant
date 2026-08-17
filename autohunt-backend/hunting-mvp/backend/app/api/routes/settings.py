@@ -18,7 +18,7 @@ from app.services.app_settings import (
 )
 from app.services.audit_log import write_audit_event
 from app.services.role_catalog import load_role_dictionary, save_role_dictionary
-from app.use_cases.entities import get_managed_entity, hide_managed_entity, list_managed_entities, update_managed_entity
+from app.use_cases.entities import get_managed_entity, hide_managed_entity, list_managed_entities, count_managed_entities, update_managed_entity
 from backend.app.api.schemas import (
     ManagedEntityItem,
     ManagedEntityListResponse,
@@ -116,7 +116,8 @@ def list_settings_entities(
         ManagedEntityItem(**item)
         for item in list_managed_entities(get_engine(), entity_type=entity_type, bench_scope=bench_scope, limit=limit, offset=offset)
     ]
-    return ManagedEntityListResponse(items=items, total=len(items), limit=limit, offset=offset)
+    total = count_managed_entities(get_engine(), entity_type=entity_type, bench_scope=bench_scope)
+    return ManagedEntityListResponse(items=items, total=total, limit=limit, offset=offset)
 
 
 @router.patch("/entities/{entity_type}/{entity_id}", response_model=ManagedEntityMutationResponse)

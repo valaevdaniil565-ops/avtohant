@@ -5,10 +5,34 @@ from app.services.audit_log import write_audit_event
 from app.use_cases.jobs import enqueue_file_import, enqueue_text_import, enqueue_url_import, get_job, list_jobs
 from app.use_cases.source_trace import list_recent_imports
 from backend.app.api.deps import get_ollama_client, get_repo, get_source_fetcher
-from backend.app.api.schemas import ImportImmediateResponse, ImportJobAcceptedResponse, ImportJobListResponse, ImportJobStatusResponse, ImportSummaryResponse, TextImportRequest, UrlImportRequest
+from backend.app.api.schemas import ImportImmediateResponse, ImportJobAcceptedResponse, ImportJobListResponse, ImportJobStatusResponse, ImportSummaryResponse, ImportEntityRef, TextImportRequest, UrlImportRequest
 from backend.app.db.session import get_engine
 
 router = APIRouter()
+
+
+def _summary_from_result(result: dict[str, object] | None) -> ImportSummaryResponse:
+    payload = dict(result or {})
+    entity_refs: list[ImportEntityRef] = []
+    for ref in payload.get("entity_refs") or []:
+        if not isinstance(ref, dict):
+            continue
+        entity_type = str(ref.get("entity_type") or "").strip()
+        entity_id = str(ref.get("entity_id") or "").strip()
+        if entity_type not in {"vacancy", "specialist"} or not entity_id:
+            continue
+        entity_refs.append(ImportEntityRef(entity_type=entity_type, entity_id=entity_id))
+    errors = payload.get("errors") or []
+    if not isinstance(errors, list):
+        errors = [str(errors)]
+    return ImportSummaryResponse(
+        vacancies=int(payload.get("vacancies") or 0),
+        specialists=int(payload.get("specialists") or 0),
+        skipped=int(payload.get("skipped") or 0),
+        hidden=int(payload.get("hidden") or 0),
+        errors=[str(item) for item in errors],
+        entity_refs=entity_refs,
+    )
 
 
 def _summary_response(summary: import_use_cases.ImportSummary) -> ImportImmediateResponse:
@@ -36,11 +60,11 @@ def list_imports() -> dict[str, object]:
 @router.get("/recent-jobs", response_model=ImportJobListResponse)
 def list_recent_import_jobs(limit: int = 10) -> ImportJobListResponse:
     effective_limit = max(1, min(limit, 50))
-    jobs = [
-        job
-        for job in list_jobs(get_engine(), limit=max(20, effective_limit * 5))
-        if job.kind in {"import_text", "import_url", "import_file"}
-    ][:effective_limit]
+    jobs = list_jobs(
+        get_engine(),
+        kinds=["import_text", "import_url", "import_file"],
+        limit=effective_limit,
+    )
     return ImportJobListResponse(
         items=[
             ImportJobStatusResponse(
@@ -51,7 +75,7 @@ def list_recent_import_jobs(limit: int = 10) -> ImportJobListResponse:
                 started_at=job.started_at,
                 finished_at=job.finished_at,
                 error=job.error,
-                summary=ImportSummaryResponse(**(job.result or {})),
+                summary=_summary_from_result(job.result),
             )
             for job in jobs
         ]
@@ -71,7 +95,7 @@ def get_import_job(job_id: str) -> ImportJobStatusResponse:
         started_at=job.started_at,
         finished_at=job.finished_at,
         error=job.error,
-        summary=ImportSummaryResponse(**(job.result or {})),
+        summary=_summary_from_result(job.result),
     )
 
 

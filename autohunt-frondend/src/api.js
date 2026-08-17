@@ -1207,7 +1207,28 @@ export async function updateRoleDictionary(payload) {
 }
 
 export async function getManagedEntities(params) {
-  return request("/api/settings/entities", { params });
+  const rest = { ...(params ?? {}) };
+  delete rest.limit;
+  delete rest.offset;
+  const pageSize = 200;
+  const firstPage = await request("/api/settings/entities", {
+    params: { ...rest, limit: pageSize, offset: 0 }
+  });
+  const items = [...extractItems(firstPage)];
+  const total = Number(firstPage?.total ?? items.length);
+
+  for (let offset = pageSize; offset < total; offset += pageSize) {
+    const page = await request("/api/settings/entities", {
+      params: { ...rest, limit: pageSize, offset }
+    });
+    items.push(...extractItems(page));
+  }
+
+  return {
+    ...firstPage,
+    items,
+    total
+  };
 }
 
 export async function updateManagedEntity(entityType, entityId, payload) {

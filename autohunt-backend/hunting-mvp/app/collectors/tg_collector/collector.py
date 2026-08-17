@@ -30,7 +30,8 @@ from .settings import Settings
 from app.bots import views
 from app.db.engine import make_engine
 from app.llm.pre_classifier import normalize_short_bench_line, pre_classify_bench_line, split_line_wise_bench_items
-from app.use_cases.jobs import enqueue_telegram_ingest
+from app.services.telethon_proxy import get_telethon_proxy
+from app.use_cases.jobs import enqueue_telegram_ingest, telegram_ingest_dedupe_key
 
 log = logging.getLogger("tg_collector")
 
@@ -40,6 +41,20 @@ _VACANCY_HINT_RE = re.compile(
 _BENCH_HINT_RE = re.compile(
     r"(?i)\b(bench|available|свобод\w*|ищу проект|ищу работу|освобод\w*|на бенче|доступ\w*)\b"
 )
+
+
+_INGEST_SOURCES = {
+    "source",
+    "backfill",
+    "archive_manual",
+    "source_edit",
+    "archive_manual_edit",
+}
+
+
+def should_enqueue_db_ingest(*, ingest_via_db_jobs: bool, source: str, edited: bool) -> bool:
+    del edited
+    return bool(ingest_via_db_jobs) and source in _INGEST_SOURCES
 
 
 @dataclass
@@ -122,7 +137,12 @@ class TelethonCollector:
         self.s = settings
         self.engine: AsyncEngine = create_async_engine(self.s.database_url, pool_pre_ping=True)
         self.sync_engine: Engine = make_engine(self.s.database_url)
-        self.client = TelegramClient(self.s.tg_session_name, self.s.tg_api_id, self.s.tg_api_hash)
+        self.client = TelegramClient(
+            self.s.tg_session_name,
+            self.s.tg_api_id,
+            self.s.tg_api_hash,
+            proxy=get_telethon_proxy(),
+        )
 
         self._channels: list[ChannelRow] = []
 
@@ -426,26 +446,35 @@ class TelethonCollector:
             raw = await self._build_raw_record(msg, edited=edited, skip_download=skip_download)
             await upsert_raw_message(self.engine, raw)
 
+            should_ingest = should_enqueue_db_ingest(
+                ingest_via_db_jobs=self.s.ingest_via_db_jobs,
+                source=source,
+                edited=edited,
+            )
+            if should_ingest:
+                await self._enqueue_db_ingest(raw, source=source)
+
             # last_message_id обновляем только для источников (channels table)
+            # и только после успешного enqueue, чтобы failed ingest можно было повторить.
             if source in ("source", "source_edit", "backfill"):
                 await bump_channel_progress(self.engine, raw["channel_id"], raw["message_id"])
 
             log.info(
-                "Saved RAW src=%s channel=%s msg=%s edit=%s out=%s url=%s",
+                "Saved RAW src=%s channel=%s msg=%s edit=%s out=%s url=%s ingest=%s",
                 source,
                 raw["channel_id"],
                 raw["message_id"],
                 edited,
                 bool(getattr(msg, "out", False)),
                 raw["message_url"],
+                should_ingest,
             )
+
+            if should_ingest:
+                return
 
             # 2) backfill/edit: никаких форвардов
             if source in ("backfill", "source_edit", "archive_manual_edit") or edited:
-                return
-
-            if self.s.ingest_via_db_jobs and source in ("source", "backfill", "archive_manual"):
-                await self._enqueue_db_ingest(raw, source=source)
                 return
 
             # 3) ARCHIVE pipeline: sources -> archive (bot reads archive directly)
@@ -814,7 +843,12 @@ class TelethonCollector:
             "source_kind": ("archive_post" if source.startswith("archive_") else "telegram_message"),
             "source_sender_name": raw.get("sender_name"),
         }
-        dedupe_key = f"telegram_ingest:{payload['channel_id']}:{payload['message_id']}:{source}"
+        dedupe_key = telegram_ingest_dedupe_key(
+            channel_id=payload["channel_id"],
+            message_id=payload["message_id"],
+            source=source,
+            edited_at=payload.get("edited_at"),
+        )
         await asyncio.to_thread(
             enqueue_telegram_ingest,
             self.sync_engine,

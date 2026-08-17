@@ -33,7 +33,7 @@ class EntitySourceResponse(BaseModel):
 
 class EntityBase(BaseModel):
     id: str
-    role: str
+    role: str = "Unknown"
     canonical_role: Optional[str] = None
     role_alias: Optional[str] = None
     role_dictionary_id: Optional[str] = None
@@ -258,6 +258,7 @@ class JobRetryResponse(BaseModel):
 class HideBySourceResponse(BaseModel):
     source_ref: str
     matched_sources: int
+    hidden_entities: int = 0
 
 
 class ExportSaveRequest(BaseModel):

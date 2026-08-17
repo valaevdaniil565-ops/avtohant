@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -44,6 +45,14 @@ from app.use_cases import own_bench as own_bench_use_cases
 
 log = logging.getLogger(__name__)
 MSK = ZoneInfo("Europe/Moscow")
+_RECLAIMABLE_STATUSES = {"failed"}
+_RETRYABLE_STATUSES = {"failed", "queued", "processing"}
+
+
+class NonRetryableJobError(RuntimeError):
+    """Raised when a job should fail immediately without another attempt."""
+
+
 _JOB_KINDS = {
     "import_text",
     "import_url",
@@ -53,6 +62,28 @@ _JOB_KINDS = {
     "partner_companies_sync",
     "digest",
 }
+
+
+def _as_job_uuid(job_id: str | None) -> str | None:
+    raw = str(job_id or "").strip()
+    if not raw:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def should_requeue_deduped_job(status: str) -> bool:
+    return str(status or "").strip().lower() in _RECLAIMABLE_STATUSES
+
+
+def _stale_after_sec() -> int:
+    return max(60, int(os.getenv("JOB_STALE_AFTER_SEC", "900")))
+
+
+def _heartbeat_sec() -> float:
+    return max(5.0, float(os.getenv("JOB_HEARTBEAT_SEC", "30")))
 
 
 @dataclass
@@ -150,11 +181,14 @@ def enqueue_job(
     dedupe_key: str | None = None,
     max_attempts: int = 3,
     available_at: datetime | None = None,
+    job_id: str | None = None,
 ) -> JobRecord:
     ensure_jobs_table(engine)
     if kind not in _JOB_KINDS:
         raise ValueError(f"Unsupported job kind: {kind}")
     available = available_at or datetime.now(timezone.utc)
+    normalized_payload = _normalize_payload(payload)
+    explicit_id = _as_job_uuid(job_id)
     with engine.begin() as connection:
         if dedupe_key:
             existing = connection.execute(
@@ -169,18 +203,49 @@ def enqueue_job(
                 {"dedupe_key": dedupe_key},
             ).mappings().first()
             if existing:
-                return _row_to_job(existing)
+                existing_job = _row_to_job(existing)
+                if existing_job.status in _RECLAIMABLE_STATUSES:
+                    row = connection.execute(
+                        text(
+                            """
+                            UPDATE jobs
+                            SET status = 'queued',
+                                payload = CAST(:payload AS jsonb),
+                                result = '{}'::jsonb,
+                                error = NULL,
+                                attempts = 0,
+                                started_at = NULL,
+                                finished_at = NULL,
+                                locked_by = NULL,
+                                locked_at = NULL,
+                                available_at = :available_at,
+                                scheduled_at = :scheduled_at,
+                                updated_at = NOW()
+                            WHERE id = CAST(:job_id AS uuid)
+                            RETURNING *
+                            """
+                        ),
+                        {
+                            "job_id": existing_job.id,
+                            "payload": normalized_payload,
+                            "available_at": available,
+                            "scheduled_at": available,
+                        },
+                    ).mappings().first()
+                    return _row_to_job(row) if row else existing_job
+                return existing_job
         row = connection.execute(
             text(
                 """
-                INSERT INTO jobs(kind, status, payload, result, dedupe_key, attempts, max_attempts, available_at, scheduled_at, created_at, updated_at)
-                VALUES (:kind, 'queued', CAST(:payload AS jsonb), '{}'::jsonb, :dedupe_key, 0, :max_attempts, :available_at, :scheduled_at, NOW(), NOW())
+                INSERT INTO jobs(id, kind, status, payload, result, dedupe_key, attempts, max_attempts, available_at, scheduled_at, created_at, updated_at)
+                VALUES (COALESCE(CAST(:job_id AS uuid), gen_random_uuid()), :kind, 'queued', CAST(:payload AS jsonb), '{}'::jsonb, :dedupe_key, 0, :max_attempts, :available_at, :scheduled_at, NOW(), NOW())
                 RETURNING *
                 """
             ),
             {
+                "job_id": explicit_id,
                 "kind": kind,
-                "payload": _normalize_payload(payload),
+                "payload": normalized_payload,
                 "dedupe_key": dedupe_key,
                 "max_attempts": max_attempts,
                 "available_at": available,
@@ -192,24 +257,42 @@ def enqueue_job(
 
 def get_job(engine, job_id: str) -> JobRecord | None:
     ensure_jobs_table(engine)
+    normalized_id = _as_job_uuid(job_id)
+    if normalized_id is None:
+        return None
     with engine.begin() as connection:
-        row = connection.execute(text("SELECT * FROM jobs WHERE id = CAST(:job_id AS uuid)"), {"job_id": job_id}).mappings().first()
+        row = connection.execute(text("SELECT * FROM jobs WHERE id = CAST(:job_id AS uuid)"), {"job_id": normalized_id}).mappings().first()
     return _row_to_job(row) if row else None
 
 
-def list_jobs(engine, *, kind: str | None = None, status: str | None = None, limit: int = 50) -> list[JobRecord]:
+def list_jobs(
+    engine,
+    *,
+    kind: str | None = None,
+    kinds: list[str] | None = None,
+    status: str | None = None,
+    limit: int = 50,
+) -> list[JobRecord]:
     ensure_jobs_table(engine)
+    filters = ["(:kind IS NULL OR kind = :kind)", "(:status IS NULL OR status = :status)"]
+    params: dict[str, Any] = {"kind": kind, "status": status, "limit": limit}
+    kind_list = [str(item).strip() for item in (kinds or []) if str(item).strip()]
+    if kind_list:
+        placeholders: list[str] = []
+        for index, value in enumerate(kind_list):
+            key = f"kind_{index}"
+            placeholders.append(f":{key}")
+            params[key] = value
+        filters.append(f"kind IN ({', '.join(placeholders)})")
     query = text(
-        """
+        f"""
         SELECT *
         FROM jobs
-        WHERE (:kind IS NULL OR kind = :kind)
-          AND (:status IS NULL OR status = :status)
+        WHERE {' AND '.join(filters)}
         ORDER BY created_at DESC
         LIMIT :limit
         """
     )
-    params = {"kind": kind, "status": status, "limit": limit}
     with engine.begin() as connection:
         rows = connection.execute(query, params).mappings().all()
     return [_row_to_job(row) for row in rows]
@@ -217,13 +300,26 @@ def list_jobs(engine, *, kind: str | None = None, status: str | None = None, lim
 
 def retry_job(engine, job_id: str) -> JobRecord | None:
     ensure_jobs_table(engine)
+    normalized_id = _as_job_uuid(job_id)
+    if normalized_id is None:
+        return None
     with engine.begin() as connection:
+        current = connection.execute(
+            text("SELECT * FROM jobs WHERE id = CAST(:job_id AS uuid)"),
+            {"job_id": normalized_id},
+        ).mappings().first()
+        if not current:
+            return None
+        job = _row_to_job(current)
+        if job.status not in _RETRYABLE_STATUSES:
+            return job
         row = connection.execute(
             text(
                 """
                 UPDATE jobs
                 SET status = 'queued',
                     error = NULL,
+                    attempts = 0,
                     started_at = NULL,
                     finished_at = NULL,
                     locked_by = NULL,
@@ -231,12 +327,13 @@ def retry_job(engine, job_id: str) -> JobRecord | None:
                     available_at = NOW(),
                     updated_at = NOW()
                 WHERE id = CAST(:job_id AS uuid)
+                  AND status IN ('failed', 'queued', 'processing')
                 RETURNING *
                 """
             ),
-            {"job_id": job_id},
+            {"job_id": normalized_id},
         ).mappings().first()
-    return _row_to_job(row) if row else None
+    return _row_to_job(row) if row else job
 
 
 def get_job_counts(engine) -> dict[str, int]:
@@ -255,6 +352,58 @@ def get_job_counts(engine) -> dict[str, int]:
     for row in rows:
         counts[str(row["status"])] = int(row["cnt"] or 0)
     return counts
+
+
+def reclaim_stale_jobs(engine, *, stale_after_sec: int | None = None) -> int:
+    ensure_jobs_table(engine)
+    stale_after = max(60, int(stale_after_sec or _stale_after_sec()))
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text(
+                """
+                UPDATE jobs
+                SET status = CASE
+                      WHEN attempts + 1 >= max_attempts THEN 'failed'
+                      ELSE 'queued'
+                    END,
+                    attempts = attempts + 1,
+                    error = COALESCE(NULLIF(error, ''), 'reclaimed_stale_lock'),
+                    available_at = NOW(),
+                    finished_at = CASE
+                      WHEN attempts + 1 >= max_attempts THEN NOW()
+                      ELSE NULL
+                    END,
+                    locked_by = NULL,
+                    locked_at = NULL,
+                    updated_at = NOW()
+                WHERE status = 'processing'
+                  AND COALESCE(locked_at, started_at, updated_at) < NOW() - make_interval(secs => :stale_after)
+                RETURNING id
+                """
+            ),
+            {"stale_after": stale_after},
+        ).mappings().all()
+    return len(rows)
+
+
+def touch_job_lock(engine, job_id: str, *, worker_id: str) -> None:
+    normalized_id = _as_job_uuid(job_id)
+    if normalized_id is None:
+        return
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                UPDATE jobs
+                SET locked_at = NOW(),
+                    updated_at = NOW()
+                WHERE id = CAST(:job_id AS uuid)
+                  AND status = 'processing'
+                  AND locked_by = :worker_id
+                """
+            ),
+            {"job_id": normalized_id, "worker_id": worker_id},
+        )
 
 
 def claim_next_job(engine, *, worker_id: str) -> JobRecord | None:
@@ -290,6 +439,9 @@ def claim_next_job(engine, *, worker_id: str) -> JobRecord | None:
 
 def complete_job(engine, job_id: str, result: dict[str, Any]) -> None:
     ensure_jobs_table(engine)
+    normalized_id = _as_job_uuid(job_id)
+    if normalized_id is None:
+        return
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -299,26 +451,32 @@ def complete_job(engine, job_id: str, result: dict[str, Any]) -> None:
                     result = CAST(:result AS jsonb),
                     error = NULL,
                     finished_at = NOW(),
+                    locked_by = NULL,
+                    locked_at = NULL,
                     updated_at = NOW()
                 WHERE id = CAST(:job_id AS uuid)
                 """
             ),
-            {"job_id": job_id, "result": _normalize_payload(result)},
+            {"job_id": normalized_id, "result": _normalize_payload(result)},
         )
 
 
-def fail_job(engine, job_id: str, *, error: str, retryable: bool = True) -> None:
+def fail_job(engine, job_id: str, *, error: str, retryable: bool = True) -> str:
     ensure_jobs_table(engine)
+    normalized_id = _as_job_uuid(job_id)
+    if normalized_id is None:
+        return "missing"
     with engine.begin() as connection:
         row = connection.execute(
             text("SELECT attempts, max_attempts FROM jobs WHERE id = CAST(:job_id AS uuid)"),
-            {"job_id": job_id},
+            {"job_id": normalized_id},
         ).mappings().first()
         if not row:
-            return
+            return "missing"
         attempts = int(row["attempts"] or 0) + 1
         max_attempts = int(row["max_attempts"] or 0)
         should_retry = retryable and attempts < max_attempts
+        new_status = "queued" if should_retry else "failed"
         backoff_seconds = min(300, int(math.pow(2, max(0, attempts - 1)) * 30))
         connection.execute(
             text(
@@ -336,14 +494,15 @@ def fail_job(engine, job_id: str, *, error: str, retryable: bool = True) -> None
                 """
             ),
             {
-                "job_id": job_id,
-                "status": "queued" if should_retry else "failed",
+                "job_id": normalized_id,
+                "status": new_status,
                 "attempts": attempts,
                 "error": error[:4000],
                 "retry": should_retry,
                 "backoff": backoff_seconds,
             },
         )
+    return new_status
 
 
 def _telegram_send_html(token: str, chat_id: int, html_text: str) -> None:
@@ -396,6 +555,12 @@ def _cleanup_import_upload(file_path: str | None) -> None:
         log.warning("Failed to remove import upload file_path=%s", raw, exc_info=True)
 
 
+def _cleanup_job_artifacts(job: JobRecord) -> None:
+    if job.kind != "import_file":
+        return
+    _cleanup_import_upload(str((job.payload or {}).get("file_path") or ""))
+
+
 def enqueue_text_import(engine, *, text_value: str, forced_type: str | None = None, bench_origin: str | None = None) -> JobRecord:
     return enqueue_job(
         engine,
@@ -415,32 +580,36 @@ def enqueue_url_import(engine, *, url: str, forced_type: str | None = None, benc
 
 
 def enqueue_file_import(engine, *, filename: str, mime_type: str, data: bytes, forced_type: str | None = None, bench_origin: str | None = None) -> JobRecord:
-    job = enqueue_job(
-        engine,
-        kind="import_file",
-        payload={"filename": filename, "mime_type": mime_type, "forced_type": forced_type, "bench_origin": bench_origin},
-        max_attempts=2,
-    )
-    file_path = persist_import_upload(job.id, filename=filename, data=data)
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                """
-                UPDATE jobs
-                SET payload = CAST(:payload AS jsonb),
-                    updated_at = NOW()
-                WHERE id = CAST(:job_id AS uuid)
-                """
-            ),
-            {
-                "job_id": job.id,
-                "payload": _normalize_payload(
-                    {"filename": filename, "mime_type": mime_type, "forced_type": forced_type, "bench_origin": bench_origin, "file_path": file_path}
-                ),
+    job_id = str(uuid.uuid4())
+    file_path = persist_import_upload(job_id, filename=filename, data=data)
+    try:
+        return enqueue_job(
+            engine,
+            kind="import_file",
+            payload={
+                "filename": filename,
+                "mime_type": mime_type,
+                "forced_type": forced_type,
+                "bench_origin": bench_origin,
+                "file_path": file_path,
             },
+            max_attempts=2,
+            job_id=job_id,
         )
-    refreshed = get_job(engine, job.id)
-    return refreshed or job
+    except Exception:
+        _cleanup_import_upload(file_path)
+        raise
+
+
+def telegram_ingest_dedupe_key(
+    *,
+    channel_id: int | str,
+    message_id: int | str,
+    source: str,
+    edited_at: str | None = None,
+) -> str:
+    stamp = str(edited_at or "").strip() or "orig"
+    return f"telegram_ingest:{channel_id}:{message_id}:{source}:{stamp}"
 
 
 def enqueue_telegram_ingest(
@@ -527,22 +696,22 @@ def execute_job(engine, job: JobRecord, *, repo: Repo, ollama: OllamaClient, sou
     if job.kind == "import_file":
         file_path = str(payload.get("file_path") or "").strip()
         if not file_path:
-            raise RuntimeError("import_file payload missing file_path")
-        try:
-            data = Path(file_path).read_bytes()
-            summary = import_use_cases.process_file_import(
-                job.id,
-                engine=engine,
-                repo=repo,
-                ollama=ollama,
-                file_name=str(payload.get("filename") or "upload.bin"),
-                mime_type=str(payload.get("mime_type") or "application/octet-stream"),
-                data=data,
-                forced_type=(str(payload.get("forced_type")) if payload.get("forced_type") else None),
-                bench_origin=(str(payload.get("bench_origin")) if payload.get("bench_origin") else None),
-            )
-        finally:
-            _cleanup_import_upload(file_path)
+            raise NonRetryableJobError("import_file payload missing file_path")
+        path = Path(file_path)
+        if not path.is_file():
+            raise NonRetryableJobError(f"import_file missing on disk: {file_path}")
+        data = path.read_bytes()
+        summary = import_use_cases.process_file_import(
+            job.id,
+            engine=engine,
+            repo=repo,
+            ollama=ollama,
+            file_name=str(payload.get("filename") or "upload.bin"),
+            mime_type=str(payload.get("mime_type") or "application/octet-stream"),
+            data=data,
+            forced_type=(str(payload.get("forced_type")) if payload.get("forced_type") else None),
+            bench_origin=(str(payload.get("bench_origin")) if payload.get("bench_origin") else None),
+        )
         return _job_result_from_summary(summary)
 
     if job.kind == "telegram_ingest":
@@ -652,6 +821,9 @@ def run_own_bench_sync_sync(engine, ollama: OllamaClient, source_fetcher: MCPSou
 
 def schedule_interval_jobs(engine) -> list[JobRecord]:
     ensure_jobs_table(engine)
+    reclaimed = reclaim_stale_jobs(engine)
+    if reclaimed:
+        log.warning("Scheduler reclaimed stale jobs count=%s", reclaimed)
     queued: list[JobRecord] = []
     now_utc = datetime.now(timezone.utc)
 
@@ -717,14 +889,38 @@ def worker_loop(
 ) -> None:
     ensure_jobs_table(engine)
     while True:
+        reclaimed = reclaim_stale_jobs(engine)
+        if reclaimed:
+            log.warning("Worker reclaimed stale jobs count=%s worker=%s", reclaimed, worker_id)
         job = claim_next_job(engine, worker_id=worker_id)
         if job is None:
             time.sleep(poll_interval_sec)
             continue
+        stop_heartbeat = threading.Event()
+
+        def _heartbeat() -> None:
+            while not stop_heartbeat.wait(_heartbeat_sec()):
+                try:
+                    touch_job_lock(engine, job.id, worker_id=worker_id)
+                except Exception:
+                    log.warning("Failed to heartbeat job id=%s worker=%s", job.id, worker_id, exc_info=True)
+
+        heartbeat_thread = threading.Thread(target=_heartbeat, name=f"job-heartbeat-{job.id[:8]}", daemon=True)
+        heartbeat_thread.start()
         try:
             result = execute_job(engine, job, repo=repo, ollama=ollama, source_fetcher=source_fetcher)
             complete_job(engine, job.id, result)
             log.info("Job completed id=%s kind=%s", job.id, job.kind)
+            _cleanup_job_artifacts(job)
+        except NonRetryableJobError as exc:
+            log.exception("Job failed without retry id=%s kind=%s", job.id, job.kind)
+            fail_job(engine, job.id, error=f"{type(exc).__name__}: {exc}", retryable=False)
+            _cleanup_job_artifacts(job)
         except Exception as exc:
             log.exception("Job failed id=%s kind=%s", job.id, job.kind)
-            fail_job(engine, job.id, error=f"{type(exc).__name__}: {exc}", retryable=True)
+            status = fail_job(engine, job.id, error=f"{type(exc).__name__}: {exc}", retryable=True)
+            if status == "failed":
+                _cleanup_job_artifacts(job)
+        finally:
+            stop_heartbeat.set()
+            heartbeat_thread.join(timeout=1.0)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -15,6 +16,16 @@ from app.use_cases import matching as matching_use_cases
 VACANCY_MAX_AGE_DAYS = 14
 
 _MOJIBAKE_RE = re.compile(r"[ÐÑ]|Р[А-яA-Za-zЁё]|С[А-яA-Za-zЁё]|вЂ|Ѓ|�")
+
+
+def _as_entity_uuid(value: str | None) -> str | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return str(uuid.UUID(raw))
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def _parse_embedding_text(value: Any) -> list[float]:
@@ -228,7 +239,7 @@ def _format_rate_value(rate_min: Any, rate_max: Any, currency: Any) -> str | Non
     return None
 
 
-def _map_entity_role(engine, row: dict[str, Any]) -> dict[str, Any]:
+def _map_entity_role(engine, row: dict[str, Any], *, role_dictionary: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     source_meta = _parse_json_object(row.get("source_meta"))
     meta_views = _source_meta_views(source_meta)
     row_map = source_meta.get("row_map") or {}
@@ -269,12 +280,15 @@ def _map_entity_role(engine, row: dict[str, Any]) -> dict[str, Any]:
     if not row["role"] and row["stack"]:
         row["role"] = _sanitize_role_text(row["stack"][0])
     mapped = map_role(
-        load_role_dictionary(engine),
+        role_dictionary if role_dictionary is not None else load_role_dictionary(engine),
         role=row.get("role"),
         description=row.get("description") or row.get("original_text"),
         stack=row.get("stack") or [],
     )
-    return {**row, **mapped}
+    result = {**row, **mapped}
+    if not str(result.get("role") or "").strip():
+        result["role"] = "Unknown"
+    return result
 
 
 def _looks_like_noise_vacancy(row: dict[str, Any]) -> bool:
@@ -532,36 +546,37 @@ def _entity_select(table: str, *, include_company: bool = False, include_interna
     """
 
 
-def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+def list_visible_vacancies(engine) -> list[dict[str, Any]]:
     query = text(
         _entity_select("vacancies", include_company=True)
         + """
         WHERE e.status <> 'hidden'
         ORDER BY published_at DESC NULLS LAST, e.updated_at DESC
-        LIMIT :limit OFFSET :offset
         """
     )
+    role_dictionary = load_role_dictionary(engine)
     with engine.begin() as connection:
-        rows = connection.execute(query, {"entity_type": "vacancy", "limit": limit, "offset": offset}).mappings().all()
-    items = [_map_entity_role(engine, dict(row)) for row in rows]
+        rows = connection.execute(query, {"entity_type": "vacancy"}).mappings().all()
+    items = [_map_entity_role(engine, dict(row), role_dictionary=role_dictionary) for row in rows]
     return [item for item in items if _is_recent_vacancy(item) and not _looks_like_noise_vacancy(item)]
 
 
+def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    items = list_visible_vacancies(engine)
+    start = max(0, int(offset or 0))
+    if limit is None:
+        return items[start:]
+    return items[start:start + max(0, int(limit))]
+
+
 def count_vacancies(engine) -> int:
-    query = text(
-        _entity_select("vacancies", include_company=True)
-        + """
-        WHERE e.status <> 'hidden'
-        ORDER BY published_at DESC NULLS LAST, e.updated_at DESC
-        """
-    )
-    with engine.begin() as connection:
-        rows = connection.execute(query, {"entity_type": "vacancy"}).mappings().all()
-    items = [_map_entity_role(engine, dict(row)) for row in rows]
-    return len([item for item in items if _is_recent_vacancy(item) and not _looks_like_noise_vacancy(item)])
+    return len(list_visible_vacancies(engine))
 
 
 def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
+    normalized_id = _as_entity_uuid(vacancy_id)
+    if normalized_id is None:
+        return None
     query = text(
         _entity_select("vacancies", include_company=True)
         + """
@@ -570,7 +585,7 @@ def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
         """
     )
     with engine.begin() as connection:
-        row = connection.execute(query, {"entity_type": "vacancy", "entity_id": vacancy_id}).mappings().first()
+        row = connection.execute(query, {"entity_type": "vacancy", "entity_id": normalized_id}).mappings().first()
     return _map_entity_role(engine, dict(row)) if row else None
 
 
@@ -593,9 +608,10 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
         LIMIT :limit OFFSET :offset
         """
     )
+    role_dictionary = load_role_dictionary(engine)
     with engine.begin() as connection:
         rows = connection.execute(query, {"entity_type": "specialist", "limit": limit, "offset": offset}).mappings().all()
-    return [_map_entity_role(engine, dict(row)) for row in rows]
+    return [_map_entity_role(engine, dict(row), role_dictionary=role_dictionary) for row in rows]
 
 
 def count_specialists(engine, *, bench_scope: str = "all") -> int:
@@ -619,6 +635,9 @@ def count_specialists(engine, *, bench_scope: str = "all") -> int:
 
 
 def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:
+    normalized_id = _as_entity_uuid(specialist_id)
+    if normalized_id is None:
+        return None
     query = text(
         _entity_select("specialists", include_internal=True)
         + """
@@ -627,7 +646,7 @@ def get_specialist(engine, specialist_id: str) -> dict[str, Any] | None:
         """
     )
     with engine.begin() as connection:
-        row = connection.execute(query, {"entity_type": "specialist", "entity_id": specialist_id}).mappings().first()
+        row = connection.execute(query, {"entity_type": "specialist", "entity_id": normalized_id}).mappings().first()
     return _map_entity_role(engine, dict(row)) if row else None
 
 
@@ -647,9 +666,10 @@ def list_managed_entities(
             LIMIT :limit OFFSET :offset
             """
         )
+        role_dictionary = load_role_dictionary(engine)
         with engine.begin() as connection:
             rows = connection.execute(query, {"entity_type": "vacancy", "limit": limit, "offset": offset}).mappings().all()
-        items = [_map_entity_role(engine, dict(row)) for row in rows]
+        items = [_map_entity_role(engine, dict(row), role_dictionary=role_dictionary) for row in rows]
         managed: list[dict[str, Any]] = []
         for item in items:
             managed.append(
@@ -672,7 +692,25 @@ def list_managed_entities(
             )
         return managed
 
-    items = list_specialists(engine, limit=limit, offset=offset, bench_scope=bench_scope)
+    scope_sql = ""
+    if bench_scope == "own":
+        scope_sql = "WHERE COALESCE(e.is_internal, FALSE) = TRUE"
+    elif bench_scope == "partner":
+        scope_sql = "WHERE COALESCE(e.is_internal, FALSE) = FALSE"
+    query = text(
+        _entity_select("specialists", include_internal=True)
+        + f"""
+        {scope_sql}
+        """
+        + """
+        ORDER BY e.updated_at DESC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    role_dictionary = load_role_dictionary(engine)
+    with engine.begin() as connection:
+        rows = connection.execute(query, {"entity_type": "specialist", "limit": limit, "offset": offset}).mappings().all()
+    items = [_map_entity_role(engine, dict(row), role_dictionary=role_dictionary) for row in rows]
     managed = []
     for item in items:
         source_meta = item.get("source_meta") or {}
@@ -699,6 +737,19 @@ def list_managed_entities(
             }
         )
     return managed
+
+
+def count_managed_entities(engine, *, entity_type: str, bench_scope: str = "all") -> int:
+    if entity_type == "vacancy":
+        query = text("SELECT COUNT(*) FROM vacancies")
+    elif bench_scope == "own":
+        query = text("SELECT COUNT(*) FROM specialists WHERE COALESCE(is_internal, FALSE) = TRUE")
+    elif bench_scope == "partner":
+        query = text("SELECT COUNT(*) FROM specialists WHERE COALESCE(is_internal, FALSE) = FALSE")
+    else:
+        query = text("SELECT COUNT(*) FROM specialists")
+    with engine.begin() as connection:
+        return int(connection.execute(query).scalar_one())
 
 
 def get_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str, Any] | None:
@@ -749,6 +800,9 @@ def get_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str,
 
 
 def update_managed_entity(engine, *, entity_type: str, entity_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    entity_id = _as_entity_uuid(entity_id)
+    if entity_id is None:
+        return None
     safe_statuses = {"active", "hidden", "closed", "hired"}
     role = str(payload.get("role") or "").strip() or None
     grade = str(payload.get("grade") or "").strip() or None
@@ -822,6 +876,9 @@ def update_managed_entity(engine, *, entity_type: str, entity_id: str, payload: 
 
 
 def hide_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str, Any] | None:
+    entity_id = _as_entity_uuid(entity_id)
+    if entity_id is None:
+        return None
     table = "vacancies" if entity_type == "vacancy" else "specialists"
     with engine.begin() as connection:
         connection.execute(text(f"UPDATE {table} SET status='hidden', updated_at=NOW() WHERE id = CAST(:entity_id AS uuid)"), {"entity_id": entity_id})
@@ -829,6 +886,9 @@ def hide_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str
 
 
 def list_sources_for_entity(engine, entity_type: str, entity_id: str) -> list[dict[str, Any]]:
+    entity_id = _as_entity_uuid(entity_id)
+    if entity_id is None:
+        return []
     query = text(
         """
         SELECT

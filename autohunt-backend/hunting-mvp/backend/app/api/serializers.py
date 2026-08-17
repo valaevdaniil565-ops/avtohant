@@ -91,4 +91,6 @@ def normalize_row(row: dict) -> dict:
     if "source_meta" in out:
         parsed_meta = _parse_json_field(out.get("source_meta"), {})
         out["source_meta"] = _sanitize_payload(parsed_meta if isinstance(parsed_meta, dict) else {})
+    if "role" in out and not str(out.get("role") or "").strip():
+        out["role"] = "Unknown"
     return out
