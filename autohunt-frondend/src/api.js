@@ -60,19 +60,25 @@ function joinApiBaseUrlAndPath(baseUrl, path) {
 }
 
 async function request(path, options = {}) {
-  const { params, ...fetchOptions } = options;
+  const { params, timeoutMs = 120000, ...fetchOptions } = options;
   const candidateBaseUrls = path.startsWith("http") ? [""] : [API_BASE_URL];
   let lastError = null;
 
   for (const candidateBaseUrl of candidateBaseUrls) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
       const response = await fetch(buildUrl(path, params, candidateBaseUrl || API_BASE_URL), {
         headers: {
           Accept: "application/json",
           ...fetchOptions.headers
         },
+        ...(controller ? { signal: controller.signal } : {}),
         ...fetchOptions
       });
+      if (timeoutId) {
+        window.clearTimeout(timeoutId);
+      }
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -90,6 +96,9 @@ async function request(path, options = {}) {
 
       return response.json();
     } catch (error) {
+      if (timeoutId) {
+        window.clearTimeout(timeoutId);
+      }
       lastError = error;
     }
   }
@@ -452,6 +461,60 @@ function firstNonEmptyString(...values) {
   return EMPTY_INFO_TEXT;
 }
 
+function looksLikeGarbagePersonName(value) {
+  const text = toReadableText(value);
+  if (!text || text === EMPTY_INFO_TEXT) {
+    return true;
+  }
+  const lowered = text.toLowerCase();
+  const garbageMarkers = [
+    "описание проекта",
+    "описание вакансии",
+    "требования к кандидату",
+    "требования кандидата",
+    "требования:",
+    "обязанности",
+    "опыт работы",
+    "основные задачи",
+    "стек технологий",
+    "column 1",
+    "column 2",
+    "select ",
+    " insert ",
+    " update ",
+    " delete "
+  ];
+  if (garbageMarkers.some((marker) => lowered.includes(marker))) {
+    return true;
+  }
+  if (/^(описание|требования|обязанности|стек|грейд|grade|локация|location|специалист|кандидат)\b/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+function toSafeSpecialistText(value, fallback = EMPTY_INFO_TEXT) {
+  const text = toReadableText(value);
+  if (!text || looksLikeGarbagePersonName(text)) {
+    return fallback;
+  }
+  return text;
+}
+
+function deriveVacancyTitle(item) {
+  return firstNonEmptyString(
+    item.title,
+    item.company,
+    extractLabeledValue(item.original_text, ["Клиент", "Client", "Заказчик", "Компания", "Company", "Проект", "Project"]),
+    item.canonical_role,
+    item.role,
+    item.chat_title,
+    item.client,
+    item.customer,
+    "—"
+  );
+}
+
 function deriveVacancyOwner(item) {
   return firstNonEmptyString(
     item.source_meta?.manager_name,
@@ -464,16 +527,20 @@ function deriveVacancyOwner(item) {
 }
 
 function deriveSpecialistName(item) {
-  return firstNonEmptyString(
-    item.source_meta?.structured_fields?.contact,
-    item.source_meta?.row_map?.contact,
-    item.name,
-    item.candidate,
-    item.specialist,
-    item.source_meta?.structured_fields?.name,
-    item.source_meta?.row_map?.name,
-    item.source_meta?.source_person_name,
-    extractLabeledValue(item.description, ["Column 1", "Имя", "Name"]),
+  return toSafeSpecialistText(
+    firstNonEmptyString(
+      item.display_name,
+      item.source_meta?.structured_fields?.contact,
+      item.source_meta?.row_map?.contact,
+      item.name,
+      item.candidate,
+      item.specialist,
+      item.source_meta?.structured_fields?.name,
+      item.source_meta?.row_map?.name,
+      item.source_meta?.source_person_name,
+      extractLabeledValue(item.description, ["Column 1", "Имя", "Name"]),
+      extractLabeledValue(item.original_text, ["Имя", "Name", "ФИО"])
+    ),
     "—"
   );
 }
@@ -545,21 +612,21 @@ function parseSpecialistName(item, fallbackName) {
     sourceMeta.structured_fields?.name,
     sourceMeta.row_map?.name
   );
-  if (explicitName) {
+  if (explicitName && !looksLikeGarbagePersonName(explicitName)) {
     return explicitName;
   }
 
   const sourceName = extractLabeledValue(item.specialist_source_display, ["Специалист", "Кандидат", "Имя", "Name"]);
-  if (sourceName) {
+  if (sourceName && !looksLikeGarbagePersonName(sourceName)) {
     return sourceName;
   }
 
-  const rawName = extractLabeledValue(item.specialist_original_text, ["Имя", "Name"]);
-  if (rawName) {
+  const rawName = extractLabeledValue(item.specialist_original_text, ["Имя", "Name", "ФИО"]);
+  if (rawName && !looksLikeGarbagePersonName(rawName)) {
     return rawName;
   }
 
-  return fallbackName;
+  return looksLikeGarbagePersonName(fallbackName) ? EMPTY_INFO_TEXT : fallbackName;
 }
 
 function buildReadableLiveBenchReference(item) {
@@ -752,7 +819,7 @@ function normalizeVacancy(item) {
 
   return attachMetadata([
     deriveVacancyOwner(item),
-    firstNonEmptyString(item.title, item.company, item.canonical_role, item.role, item.client, item.customer, "—"),
+    deriveVacancyTitle(item),
     firstNonEmptyString(item.canonical_role, item.role, item.title, toArray(item.stack ?? item.skills ?? item.tech_stack)[0], "—"),
     firstNonEmptyString(item.grade, item.level, "—"),
     firstNonEmptyString(rate, "—"),
@@ -1177,7 +1244,8 @@ export async function runManualMatch(payload) {
   const result = await request("/api/manual-run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    timeoutMs: 180000
   });
   return normalizeManualRunResponse(result);
 }

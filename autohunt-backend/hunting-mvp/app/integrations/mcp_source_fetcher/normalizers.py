@@ -14,7 +14,7 @@ from pypdf import PdfReader
 from .schemas import NormalizedItem
 
 _HEADER_ALIASES: dict[str, tuple[str, ...]] = {
-    "name": ("имя", "фио", "кандидат", "специалист"),
+    "name": ("имя", "фио", "name", "fullname", "full name", "ф.и.о."),
     "role": ("роль", "role", "позиция", "вакансия", "должность", "специализация", "специалицация", "title"),
     "stack": ("стек", "стэк", "stack", "технолог", "skills", "skill", "tool", "инструмент"),
     "grade": ("грейд", "уровень", "seniority", "grade"),

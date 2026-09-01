@@ -140,8 +140,10 @@ def looks_like_service_metadata(value: Any) -> bool:
 
 
 def coerce_person_name(fields: dict[str, Any], raw_unit_text: str, *, role: str | None = None) -> str | None:
+    from app.services.specialist_quality import clean_person_name
+
     def _clean_name(value: Any) -> str | None:
-        candidate = truncate_text(value, 120)
+        candidate = clean_person_name(truncate_text(value, 120))
         if not candidate:
             return None
         if looks_like_urlish(candidate):

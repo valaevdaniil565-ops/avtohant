@@ -33,6 +33,7 @@ class EntitySourceResponse(BaseModel):
 
 class EntityBase(BaseModel):
     id: str
+    title: Optional[str] = None
     role: str = "Unknown"
     canonical_role: Optional[str] = None
     role_alias: Optional[str] = None

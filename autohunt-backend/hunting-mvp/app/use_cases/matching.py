@@ -2122,7 +2122,7 @@ def _revalidate_recent_match(item: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 
 def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFetcherClient | None = None) -> list[dict[str, Any]]:
-    raw_limit = max(limit * 10, limit)
+    raw_limit = min(max(int(limit) * 3, int(limit)), 600)
     query = text(
         """
         SELECT
@@ -2140,31 +2140,8 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
           v.rate_max AS vacancy_rate_max,
           v.currency AS vacancy_currency,
           v.location AS vacancy_location,
-          v.description AS vacancy_description,
-          v.original_text AS vacancy_original_text,
-          v.created_at AS vacancy_created_at,
-          v.updated_at AS vacancy_updated_at,
-          (
-            SELECT COALESCE(src.message_url, src.external_url)
-            FROM sources src
-            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
-            ORDER BY src.created_at DESC
-            LIMIT 1
-          ) AS vacancy_source_url,
-          (
-            SELECT src.source_meta::text
-            FROM sources src
-            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
-            ORDER BY src.created_at DESC
-            LIMIT 1
-          ) AS vacancy_source_meta,
-          (
-            SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
-            FROM sources src
-            WHERE src.entity_type='vacancy' AND src.entity_id=v.id
-            ORDER BY src.created_at DESC
-            LIMIT 1
-          ) AS vacancy_source_display,
+          LEFT(COALESCE(v.description, ''), 400) AS vacancy_description,
+          LEFT(COALESCE(v.original_text, ''), 400) AS vacancy_original_text,
           s.role AS specialist_role,
           s.stack::text AS specialist_stack,
           s.grade AS specialist_grade,
@@ -2173,29 +2150,14 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
           s.rate_max AS specialist_rate_max,
           s.currency AS specialist_currency,
           s.location AS specialist_location,
-          s.description AS specialist_description,
-          s.original_text AS specialist_original_text,
-          (
-            SELECT COALESCE(src.external_url, src.message_url)
-            FROM sources src
-            WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
-            LIMIT 1
-          ) AS specialist_source_url,
-          (
-            SELECT src.source_meta::text
-            FROM sources src
-            WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
-            LIMIT 1
-          ) AS specialist_source_meta,
-          (
-            SELECT COALESCE(src.source_meta ->> 'source_display', src.message_url)
-            FROM sources src
-            WHERE src.entity_type='specialist' AND src.entity_id=s.id
-            ORDER BY src.created_at DESC
-            LIMIT 1
-          ) AS specialist_source_display,
+          LEFT(COALESCE(s.description, ''), 400) AS specialist_description,
+          LEFT(COALESCE(s.original_text, ''), 400) AS specialist_original_text,
+          COALESCE(vac_src.message_url, vac_src.external_url) AS vacancy_source_url,
+          vac_src.source_meta::text AS vacancy_source_meta,
+          COALESCE(vac_src.source_meta ->> 'source_display', vac_src.message_url) AS vacancy_source_display,
+          COALESCE(spec_src.external_url, spec_src.message_url) AS specialist_source_url,
+          spec_src.source_meta::text AS specialist_source_meta,
+          COALESCE(spec_src.source_meta ->> 'source_display', spec_src.message_url) AS specialist_source_display,
           s.is_internal,
           EXISTS(
             SELECT 1
@@ -2204,89 +2166,40 @@ def list_recent_matches(engine, limit: int = 20, *, source_fetcher: MCPSourceFet
               AND reg.is_active = TRUE
           ) AS is_own_bench_source
         FROM matches m
-        LEFT JOIN vacancies v ON v.id = m.vacancy_id
-        LEFT JOIN specialists s ON s.id = m.specialist_id
+        INNER JOIN vacancies v ON v.id = m.vacancy_id AND v.status = 'active'
+        INNER JOIN specialists s ON s.id = m.specialist_id AND s.status = 'active'
+        LEFT JOIN LATERAL (
+          SELECT src.message_url, src.external_url, src.source_meta
+          FROM sources src
+          WHERE src.entity_type = 'vacancy' AND src.entity_id = v.id
+          ORDER BY src.created_at DESC
+          LIMIT 1
+        ) vac_src ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT src.message_url, src.external_url, src.source_meta
+          FROM sources src
+          WHERE src.entity_type = 'specialist' AND src.entity_id = s.id
+          ORDER BY src.created_at DESC
+          LIMIT 1
+        ) spec_src ON TRUE
+        WHERE COALESCE(m.similarity_score, 0) >= :min_score
         ORDER BY m.similarity_score DESC, m.created_at DESC, m.rank ASC
         LIMIT :raw_limit
         """
     )
     with engine.begin() as connection:
-        rows = connection.execute(query, {"raw_limit": raw_limit}).mappings().all()
-    items = [dict(row) for row in rows]
-    filtered: list[dict[str, Any]] = []
-    for item in items:
-        if str(item.get("vacancy_status") or "active").strip().lower() != "active":
-            continue
-        if str(item.get("specialist_status") or "active").strip().lower() != "active":
-            continue
-        validated = _revalidate_recent_match(item)
-        if not validated:
-            continue
-        filtered.append(_sanitize_match_payload(validated))
-        if len(filtered) >= limit:
-            break
-        continue
-        vacancy_entity = _hydrate_match_entity(
-            {
-                "role": item.get("vacancy_role"),
-                "company": item.get("vacancy_company"),
-                "stack": item.get("vacancy_stack"),
-                "grade": item.get("vacancy_grade"),
-                "rate_min": item.get("vacancy_rate_min"),
-                "rate_max": item.get("vacancy_rate_max"),
-                "currency": item.get("vacancy_currency"),
-                "location": item.get("vacancy_location"),
-                "description": item.get("vacancy_description"),
-                "original_text": item.get("vacancy_original_text"),
-                "source_meta": item.get("vacancy_source_meta"),
-                "source_display": item.get("vacancy_source_display"),
-                "created_at": item.get("vacancy_created_at"),
-                "updated_at": item.get("vacancy_updated_at"),
-            },
-            entity_type="vacancy",
-        )
-        specialist_entity = _hydrate_match_entity(
-            {
-                "id": item.get("specialist_id"),
-                "role": item.get("specialist_role"),
-                "stack": item.get("specialist_stack"),
-                "grade": item.get("specialist_grade"),
-                "rate_min": item.get("specialist_rate_min"),
-                "rate_max": item.get("specialist_rate_max"),
-                "currency": item.get("specialist_currency"),
-                "location": item.get("specialist_location"),
-                "description": item.get("specialist_description"),
-                "original_text": item.get("specialist_original_text"),
-                "source_display": item.get("specialist_source_display"),
-                "source_meta": item.get("specialist_source_meta"),
-                "is_internal": item.get("is_internal"),
-                "is_own_bench_source": item.get("is_own_bench_source"),
-            },
-            entity_type="specialist",
-        )
-        hydrated = dict(item)
-        hydrated["vacancy_role"] = vacancy_entity.get("role")
-        hydrated["vacancy_stack"] = vacancy_entity.get("stack")
-        hydrated["vacancy_grade"] = vacancy_entity.get("grade")
-        hydrated["vacancy_location"] = vacancy_entity.get("location")
-        hydrated["vacancy_description"] = vacancy_entity.get("description")
-        hydrated["specialist_role"] = specialist_entity.get("role")
-        hydrated["specialist_stack"] = specialist_entity.get("stack")
-        hydrated["specialist_grade"] = specialist_entity.get("grade")
-        hydrated["specialist_location"] = specialist_entity.get("location")
-        hydrated["specialist_description"] = specialist_entity.get("description")
-        hydrated["specialist_source_display"] = specialist_entity.get("source_display")
-        hydrated["specialist_source_meta"] = specialist_entity.get("source_meta")
-        filtered.append(_sanitize_match_payload(hydrated))
-        if len(filtered) >= limit:
-            break
+        rows = connection.execute(
+            query,
+            {"raw_limit": raw_limit, "min_score": MATCH_THRESHOLD},
+        ).mappings().all()
+    filtered = [_sanitize_match_payload(dict(row)) for row in rows]
     if not source_fetcher:
-        return filtered
+        return filtered[:limit]
 
     fetch_cache: dict[str, Any] = {}
     return [
         _sanitize_match_payload(_resolve_live_sheet_reference(item, source_fetcher=source_fetcher, cache=fetch_cache))
-        for item in filtered
+        for item in filtered[:limit]
     ]
 
 

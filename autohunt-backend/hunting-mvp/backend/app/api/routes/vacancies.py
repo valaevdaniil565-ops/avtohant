@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 
-from app.use_cases.entities import get_vacancy, get_vacancy_matches, list_sources_for_entity, list_visible_vacancies
+from app.use_cases.entities import count_vacancies, get_vacancy, get_vacancy_matches, list_sources_for_entity, list_vacancies
 from backend.app.api.serializers import normalize_row
 from backend.app.api.deps import get_ollama_client
 from backend.app.api.schemas import MatchHit, MatchListResponse, MatchScoreComponents, SourceTraceItem, VacancyDetailResponse, VacancyItem, VacancyListResponse
@@ -12,10 +12,9 @@ router = APIRouter()
 @router.get("", response_model=VacancyListResponse)
 def list_vacancies_endpoint(limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)) -> VacancyListResponse:
     engine = get_engine()
-    visible = list_visible_vacancies(engine)
-    page = visible[offset:offset + limit]
+    page = list_vacancies(engine, limit=limit, offset=offset)
     items = [VacancyItem(**normalize_row(row)) for row in page]
-    return VacancyListResponse(items=items, total=len(visible), limit=limit, offset=offset)
+    return VacancyListResponse(items=items, total=count_vacancies(engine), limit=limit, offset=offset)
 
 
 @router.get("/{vacancy_id}", response_model=VacancyDetailResponse)

@@ -11,6 +11,7 @@ from sqlalchemy import text
 from app.db.repo import build_search_text
 from app.services.role_catalog import load_role_dictionary, map_role
 from app.services.app_settings import OWN_BENCH_SOURCE_URL_KEY, get_setting
+from app.services.specialist_quality import clean_person_name
 from app.use_cases import matching as matching_use_cases
 
 VACANCY_MAX_AGE_DAYS = 14
@@ -228,6 +229,71 @@ def _source_meta_views(source_meta: dict[str, Any]) -> list[dict[str, Any]]:
     return views
 
 
+def _vacancy_display_title(item: dict[str, Any]) -> str:
+    company = _clean_text(item.get("company"))
+    if company and company not in {"—", "-", "Unknown"}:
+        return company
+
+    for labels in (
+        ["Клиент", "Client", "Заказчик", "Компания", "Company"],
+        ["Проект", "Project"],
+    ):
+        labeled = _extract_labeled_value(item.get("original_text"), labels)
+        if labeled:
+            return labeled
+
+    source_meta = item.get("source_meta") if isinstance(item.get("source_meta"), dict) else {}
+    for key in ("partner_company", "client", "company"):
+        labeled = _clean_text(source_meta.get(key))
+        if labeled:
+            return labeled
+
+    canonical = _clean_text(item.get("canonical_role"))
+    if canonical and canonical != "Unknown":
+        return canonical
+
+    role = _sanitize_role_text(item.get("role"))
+    if role and role != "Unknown":
+        return role
+
+    chat_title = _clean_text(item.get("chat_title"))
+    if chat_title:
+        return chat_title
+
+    for line in str(item.get("original_text") or "").splitlines()[:8]:
+        candidate = _sanitize_role_text(line)
+        if candidate and len(candidate) >= 4:
+            return candidate
+
+    return "—"
+
+
+def _specialist_display_name(item: dict[str, Any]) -> str:
+    source_meta = item.get("source_meta") if isinstance(item.get("source_meta"), dict) else {}
+    structured = source_meta.get("structured_fields") if isinstance(source_meta.get("structured_fields"), dict) else {}
+    row_map = source_meta.get("row_map") if isinstance(source_meta.get("row_map"), dict) else {}
+    candidates = [
+        source_meta.get("source_person_name"),
+        structured.get("name"),
+        row_map.get("name"),
+        _extract_manual_label(item.get("description"), ["Column 1", "Имя", "Name"]),
+        _extract_manual_label(item.get("original_text"), ["Имя", "Name", "ФИО"]),
+        item.get("name"),
+    ]
+    for candidate in candidates:
+        cleaned = clean_person_name(candidate)
+        if cleaned:
+            return cleaned
+    return "—"
+
+
+def _vacancy_list_where_sql() -> str:
+    return """
+        WHERE e.status <> 'hidden'
+          AND GREATEST(e.updated_at, e.created_at) >= NOW() - INTERVAL '14 days'
+    """
+
+
 def _format_rate_value(rate_min: Any, rate_max: Any, currency: Any) -> str | None:
     cur = _clean_text(currency, "RUB")
     if rate_min and rate_max:
@@ -288,6 +354,12 @@ def _map_entity_role(engine, row: dict[str, Any], *, role_dictionary: list[dict[
     result = {**row, **mapped}
     if not str(result.get("role") or "").strip():
         result["role"] = "Unknown"
+    if "company" in result:
+        result["title"] = _vacancy_display_title(result)
+    else:
+        display_name = _specialist_display_name(result)
+        if display_name != "—":
+            result["display_name"] = display_name
     return result
 
 
@@ -458,7 +530,7 @@ def _looks_like_noise_vacancy(row: dict[str, Any]) -> bool:
     return False
 
 
-def _entity_select(table: str, *, include_company: bool = False, include_internal: bool = False) -> str:
+def _entity_select(table: str, *, include_company: bool = False, include_internal: bool = False, include_embedding: bool = True) -> str:
     extra_cols: list[str] = []
     if include_company:
         extra_cols.append("e.company")
@@ -471,6 +543,7 @@ def _entity_select(table: str, *, include_company: bool = False, include_interna
     extra_sql = ",\n          ".join(extra_cols)
     if extra_sql:
         extra_sql = ",\n          " + extra_sql
+    embedding_sql = ",\n          e.embedding::text AS embedding_text" if include_embedding else ""
     return f"""
         SELECT
           e.id,
@@ -487,8 +560,7 @@ def _entity_select(table: str, *, include_company: bool = False, include_interna
           e.status,
           e.created_at,
           e.updated_at,
-          e.expires_at,
-          e.embedding::text AS embedding_text
+          e.expires_at{embedding_sql}
           {extra_sql},
           (
             SELECT COALESCE(
@@ -548,10 +620,10 @@ def _entity_select(table: str, *, include_company: bool = False, include_interna
 
 def list_visible_vacancies(engine) -> list[dict[str, Any]]:
     query = text(
-        _entity_select("vacancies", include_company=True)
+        _entity_select("vacancies", include_company=True, include_embedding=False)
+        + _vacancy_list_where_sql()
         + """
-        WHERE e.status <> 'hidden'
-        ORDER BY published_at DESC NULLS LAST, e.updated_at DESC
+        ORDER BY e.updated_at DESC
         """
     )
     role_dictionary = load_role_dictionary(engine)
@@ -562,15 +634,34 @@ def list_visible_vacancies(engine) -> list[dict[str, Any]]:
 
 
 def list_vacancies(engine, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
-    items = list_visible_vacancies(engine)
-    start = max(0, int(offset or 0))
-    if limit is None:
-        return items[start:]
-    return items[start:start + max(0, int(limit))]
+    query = text(
+        _entity_select("vacancies", include_company=True, include_embedding=False)
+        + _vacancy_list_where_sql()
+        + """
+        ORDER BY e.updated_at DESC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    role_dictionary = load_role_dictionary(engine)
+    with engine.begin() as connection:
+        rows = connection.execute(
+            query,
+            {"entity_type": "vacancy", "limit": max(1, int(limit)), "offset": max(0, int(offset))},
+        ).mappings().all()
+    items = [_map_entity_role(engine, dict(row), role_dictionary=role_dictionary) for row in rows]
+    return [item for item in items if _is_recent_vacancy(item) and not _looks_like_noise_vacancy(item)]
 
 
 def count_vacancies(engine) -> int:
-    return len(list_visible_vacancies(engine))
+    query = text(
+        """
+        SELECT COUNT(*)
+        FROM vacancies e
+        """
+        + _vacancy_list_where_sql()
+    )
+    with engine.begin() as connection:
+        return int(connection.execute(query).scalar_one())
 
 
 def get_vacancy(engine, vacancy_id: str) -> dict[str, Any] | None:
@@ -596,7 +687,7 @@ def list_specialists(engine, *, limit: int = 50, offset: int = 0, bench_scope: s
     elif bench_scope == "partner":
         scope_sql = "AND COALESCE(e.is_internal, FALSE) = FALSE"
     query = text(
-        _entity_select("specialists", include_internal=True)
+        _entity_select("specialists", include_internal=True, include_embedding=False)
         + """
         WHERE e.status <> 'hidden'
         """
@@ -660,7 +751,7 @@ def list_managed_entities(
 ) -> list[dict[str, Any]]:
     if entity_type == "vacancy":
         query = text(
-            _entity_select("vacancies", include_company=True)
+            _entity_select("vacancies", include_company=True, include_embedding=False)
             + """
             ORDER BY e.updated_at DESC
             LIMIT :limit OFFSET :offset
@@ -676,7 +767,7 @@ def list_managed_entities(
                 {
                     "id": str(item.get("id") or ""),
                     "entity_type": "vacancy",
-                    "title": _clean_text(item.get("company")) or _clean_text(item.get("canonical_role")) or _clean_text(item.get("role")) or "—",
+                    "title": _vacancy_display_title(item),
                     "role": _clean_text(item.get("role")) or "—",
                     "canonical_role": _clean_text(item.get("canonical_role")) or None,
                     "grade": _clean_text(item.get("grade")) or None,
@@ -698,7 +789,7 @@ def list_managed_entities(
     elif bench_scope == "partner":
         scope_sql = "WHERE COALESCE(e.is_internal, FALSE) = FALSE"
     query = text(
-        _entity_select("specialists", include_internal=True)
+        _entity_select("specialists", include_internal=True, include_embedding=False)
         + f"""
         {scope_sql}
         """
@@ -718,9 +809,9 @@ def list_managed_entities(
             {
                 "id": str(item.get("id") or ""),
                 "entity_type": "specialist",
-                "title": _clean_text(source_meta.get("source_person_name"))
-                or _extract_manual_label(item.get("description"), ["Column 1", "Имя", "Name"])
-                or _clean_text(item.get("canonical_role"))
+                "title": _specialist_display_name(item)
+                if _specialist_display_name(item) != "—"
+                else _clean_text(item.get("canonical_role"))
                 or _clean_text(item.get("role"))
                 or "—",
                 "role": _clean_text(item.get("role")) or "—",
@@ -760,7 +851,7 @@ def get_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str,
         return {
             "id": str(item.get("id") or ""),
             "entity_type": "vacancy",
-            "title": _clean_text(item.get("company")) or _clean_text(item.get("canonical_role")) or _clean_text(item.get("role")) or "—",
+            "title": _vacancy_display_title(item),
             "role": _clean_text(item.get("role")) or "—",
             "canonical_role": _clean_text(item.get("canonical_role")) or None,
             "grade": _clean_text(item.get("grade")) or None,
@@ -780,9 +871,9 @@ def get_managed_entity(engine, *, entity_type: str, entity_id: str) -> dict[str,
     return {
         "id": str(item.get("id") or ""),
         "entity_type": "specialist",
-        "title": _clean_text(source_meta.get("source_person_name"))
-        or _extract_manual_label(item.get("description"), ["Column 1", "Имя", "Name"])
-        or _clean_text(item.get("canonical_role"))
+        "title": _specialist_display_name(item)
+        if _specialist_display_name(item) != "—"
+        else _clean_text(item.get("canonical_role"))
         or _clean_text(item.get("role"))
         or "—",
         "role": _clean_text(item.get("role")) or "—",
@@ -926,13 +1017,11 @@ def get_vacancy_matches(engine, ollama, vacancy_id: str, *, limit: int = 20) -> 
     if vacancy is None:
         return None, []
     query_emb = _parse_embedding_text(vacancy.get("embedding_text"))
-    if not query_emb and ollama is not None:
-        query_emb = ollama.embed(build_search_text(vacancy))
     hits = matching_use_cases.search_specialists(
         engine,
-        query_emb,
+        query_emb if query_emb else None,
         build_search_text(vacancy),
-        limit,
+        max(limit * 10, 80),
         own_bench_url=_resolve_own_bench_url(engine),
         vector_dim=768,
         vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
@@ -946,13 +1035,11 @@ def get_specialist_matches(engine, ollama, specialist_id: str, *, limit: int = 2
     if specialist is None:
         return None, []
     query_emb = _parse_embedding_text(specialist.get("embedding_text"))
-    if not query_emb and ollama is not None:
-        query_emb = ollama.embed(build_search_text(specialist))
     hits = matching_use_cases.search_vacancies(
         engine,
-        query_emb,
+        query_emb if query_emb else None,
         build_search_text(specialist),
-        limit,
+        max(limit * 10, 80),
         vector_dim=768,
         vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
     )
@@ -989,8 +1076,8 @@ def _extract_manual_specialist_card_details(hit: dict[str, Any]) -> dict[str, st
     source_display = _repair_text_value(hit.get("source_display"))
     original_text = _repair_text_value(hit.get("original_text"))
     name = (
-        _extract_manual_label(original_text, ["Имя", "Name", "Column 1"])
-        or _extract_manual_label(source_display.replace("; ", "\n"), ["Специалист", "Кандидат", "Имя"])
+        clean_person_name(_extract_manual_label(original_text, ["Имя", "Name", "Column 1"]))
+        or clean_person_name(_extract_manual_label(source_display.replace("; ", "\n"), ["Специалист", "Кандидат", "Имя"]))
     )
     location = (
         _extract_manual_label(original_text, ["Локация", "Location", "Город", "City"])
@@ -1105,7 +1192,15 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
                 ],
             }
 
-        all_hits = matching_use_cases.list_active_specialists_for_matching(engine, own_bench_url=_resolve_own_bench_url(engine))
+        all_hits = matching_use_cases.search_specialists(
+            engine,
+            None,
+            build_search_text(query_entity),
+            max(limit * 20, 200),
+            own_bench_url=_resolve_own_bench_url(engine),
+            vector_dim=768,
+            vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
+        )
         ranked_hits, _ = matching_use_cases.rank_specialist_hits(query_entity, all_hits)
         filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
         if rate is not None:
@@ -1137,7 +1232,14 @@ def preview_manual_matches(engine, *, mode: str, text_value: str, limit: int = 1
             "sections": [{"id": "vacancies", "title": "Вакансии", "empty_text": "Совпадений нет", "items": []}],
         }
 
-    all_hits = matching_use_cases.list_active_vacancies_for_matching(engine)
+    all_hits = matching_use_cases.search_vacancies(
+        engine,
+        None,
+        build_search_text(query_entity),
+        max(limit * 20, 200),
+        vector_dim=768,
+        vector_str_fn=lambda values: "[" + ",".join(f"{float(v):.8f}" for v in values) + "]",
+    )
     ranked_hits = matching_use_cases.rank_vacancy_hits(query_entity, all_hits)
     filtered = [hit for hit in ranked_hits if float(hit.get("sim") or 0.0) >= matching_use_cases.MATCH_THRESHOLD]
     if rate is not None:

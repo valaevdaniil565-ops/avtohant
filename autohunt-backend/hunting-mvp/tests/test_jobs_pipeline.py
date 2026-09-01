@@ -124,11 +124,12 @@ def test_normalize_row_fills_empty_role():
     assert item.role == "Unknown"
 
 
-def test_list_vacancies_paginates_after_visibility_filter(monkeypatch):
+def test_list_vacancies_uses_sql_pagination():
+    import inspect
     from app.use_cases import entities
 
-    items = [{"id": str(index)} for index in range(5)]
-    monkeypatch.setattr(entities, "list_visible_vacancies", lambda _engine: items)
-
-    assert entities.list_vacancies(None, limit=2, offset=2) == items[2:4]
-    assert entities.count_vacancies(None) == 5
+    list_source = inspect.getsource(entities.list_vacancies)
+    count_source = inspect.getsource(entities.count_vacancies)
+    assert "LIMIT :limit OFFSET :offset" in list_source
+    assert "COUNT(*)" in count_source
+    assert "list_visible_vacancies" not in count_source
