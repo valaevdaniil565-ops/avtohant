@@ -10,6 +10,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+<<<<<<< HEAD
+=======
+from sqlalchemy import text
+>>>>>>> gitlab-backend/master
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from telethon import TelegramClient, events
@@ -30,10 +34,19 @@ from .settings import Settings
 from app.bots import views
 from app.db.engine import make_engine
 from app.llm.pre_classifier import normalize_short_bench_line, pre_classify_bench_line, split_line_wise_bench_items
+<<<<<<< HEAD
+=======
+from app.services.telethon_proxy import get_telethon_proxy
+>>>>>>> gitlab-backend/master
 from app.use_cases.jobs import enqueue_telegram_ingest
 
 log = logging.getLogger("tg_collector")
 
+<<<<<<< HEAD
+=======
+_SESSION_RETRY_SEC = 30
+_REALTIME_INGEST_SOURCES = {"source", "source_edit", "archive_manual", "archive_manual_edit"}
+>>>>>>> gitlab-backend/master
 _VACANCY_HINT_RE = re.compile(
     r"(?i)\b(ваканси\w*|ищем|нужен|нужна|нужно|требуется|позици\w*|обязанност\w*|требовани\w*|project|remote)\b"
 )
@@ -105,6 +118,26 @@ class BotForwarder:
                 self._reply_future = None
 
 
+<<<<<<< HEAD
+=======
+def should_enqueue_telegram_ingest(source: str, *, edited: bool = False) -> bool:
+    """Realtime channel posts must become vacancies immediately, including edits."""
+    del edited
+    return str(source or "") in _REALTIME_INGEST_SOURCES
+
+
+def history_source_for_backfill(*, last_message_id: int, force_from_latest: bool = False) -> str:
+    """Posts missed while the collector was down must ingest like live messages.
+
+    Full history from a new channel (no last_message_id) stays on the daily import
+    so a restart does not enqueue hundreds of old posts.
+    """
+    if last_message_id and not force_from_latest:
+        return "source"
+    return "backfill"
+
+
+>>>>>>> gitlab-backend/master
 def _normalize_username(u: Optional[str]) -> Optional[str]:
     if not u:
         return None
@@ -122,7 +155,11 @@ class TelethonCollector:
         self.s = settings
         self.engine: AsyncEngine = create_async_engine(self.s.database_url, pool_pre_ping=True)
         self.sync_engine: Engine = make_engine(self.s.database_url)
+<<<<<<< HEAD
         self.client = TelegramClient(self.s.tg_session_name, self.s.tg_api_id, self.s.tg_api_hash)
+=======
+        self.client = self._build_client()
+>>>>>>> gitlab-backend/master
 
         self._channels: list[ChannelRow] = []
 
@@ -142,6 +179,51 @@ class TelethonCollector:
         self._rl_forward = RateLimiter(self.s.rl_forward_min_sec, self.s.rl_jitter_sec)
         self._rl_download = RateLimiter(self.s.rl_download_min_sec, self.s.rl_jitter_sec)
 
+<<<<<<< HEAD
+=======
+    def _build_client(self) -> TelegramClient:
+        return TelegramClient(
+            self.s.tg_session_name,
+            self.s.tg_api_id,
+            self.s.tg_api_hash,
+            proxy=get_telethon_proxy(),
+        )
+
+    def _session_file(self) -> Path:
+        return Path(self.s.tg_session_name).with_suffix(".session")
+
+    async def _connect_authorized_client(self, *, wait: bool = True) -> None:
+        """Connect with an existing session. Never prompt for a phone number.
+
+        systemd/docker have no stdin, so Telethon's client.start() would raise EOFError
+        and the unit would restart forever.
+        """
+        while True:
+            session_file = self._session_file()
+            log.info("Telegram session file=%s exists=%s", session_file, session_file.is_file())
+            await self.client.connect()
+            if await self.client.is_user_authorized():
+                me = await self.client.get_me()
+                log.info(
+                    "Telegram authorized as %s id=%s",
+                    getattr(me, "username", None) or getattr(me, "first_name", None),
+                    getattr(me, "id", None),
+                )
+                return
+            await self.client.disconnect()
+            message = (
+                "Telegram session is not authorized. Collector will not ask for a phone number. "
+                "Stop this service, log in once with scripts/tg_login_qr.py (QR) or "
+                "scripts/tg_login_debug.py (phone + code), then start it again. "
+                f"Both scripts write the session to {session_file}."
+            )
+            if not wait:
+                raise RuntimeError(message)
+            log.error("%s Retrying in %ss.", message, _SESSION_RETRY_SEC)
+            await asyncio.sleep(_SESSION_RETRY_SEC)
+            self.client = self._build_client()
+
+>>>>>>> gitlab-backend/master
     async def close(self) -> None:
         try:
             await self.client.disconnect()
@@ -324,7 +406,11 @@ class TelethonCollector:
 
     async def start(self) -> None:
         await ensure_schema(self.engine)
+<<<<<<< HEAD
         await self.client.start()
+=======
+        await self._connect_authorized_client()
+>>>>>>> gitlab-backend/master
         await self._init_forwarder_if_needed()
         await self._init_archive_if_needed()
 
@@ -336,6 +422,7 @@ class TelethonCollector:
 
         log.info("Loaded Telegram channels: %d (dropped=%d)", len(self._channels), dropped)
 
+<<<<<<< HEAD
         # Backfill: сохраняем raw, но НЕ форвардим ни в архив ни в бота (иначе будет шквал)
         if self.s.backfill_enabled and self._channels:
             log.info("Backfill enabled. channels=%d", len(self._channels))
@@ -352,6 +439,31 @@ class TelethonCollector:
             async def _on_edited(ev: events.MessageEdited.Event) -> None:
                 await self._handle_message(ev.message, edited=True, source="source_edit")
 
+=======
+        # Live handlers first: otherwise posts that arrive during backfill are dropped.
+        source_chat_ids = [c.telegram_id for c in self._channels]
+        if source_chat_ids:
+            @self.client.on(events.NewMessage(chats=source_chat_ids))
+            async def _on_new_message(ev: events.NewMessage.Event) -> None:
+                await self._handle_message(ev.message, edited=False, source="source")
+
+            @self.client.on(events.MessageEdited(chats=source_chat_ids))
+            async def _on_edited(ev: events.MessageEdited.Event) -> None:
+                await self._handle_message(ev.message, edited=True, source="source_edit")
+
+        # Catch up messages posted while the collector was down, then optional history backfill.
+        if self._channels:
+            if self.s.backfill_enabled:
+                log.info("Backfill enabled. channels=%d", len(self._channels))
+                for ch in self._channels:
+                    await self._backfill_channel(ch)
+            else:
+                log.info("Backfill disabled; catching up missed messages since last_message_id")
+                for ch in self._channels:
+                    if ch.last_message_id:
+                        await self._backfill_channel(ch)
+
+>>>>>>> gitlab-backend/master
         # Archive watcher: ТОЛЬКО ручные посты в архиве (incoming=True).
         # Наши форварды в архив — обычно outgoing, и их мы будем обрабатывать напрямую в source->archive блоке.
         if self.s.archive_enabled and self._archive_entity is not None:
@@ -368,6 +480,14 @@ class TelethonCollector:
             len(source_chat_ids),
             self.s.archive_enabled,
         )
+<<<<<<< HEAD
+=======
+        try:
+            queued = await self._enqueue_recent_raw_inbox()
+            log.info("Queued recent unimported Telegram posts for inbox ingest: %s", queued)
+        except Exception:
+            log.exception("Failed to queue recent unimported Telegram posts")
+>>>>>>> gitlab-backend/master
 
         try:
             await self.client.run_until_disconnected()
@@ -376,7 +496,11 @@ class TelethonCollector:
         finally:
             await self.close()
 
+<<<<<<< HEAD
     async def _backfill_channel(self, ch: ChannelRow) -> None:
+=======
+    async def _backfill_channel(self, ch: ChannelRow, *, force_from_latest: bool = False, entity_override: Any | None = None) -> int:
+>>>>>>> gitlab-backend/master
         log.info(
             "Backfill channel_id=%s title=%s last_message_id=%s limit=%s days=%s",
             ch.telegram_id,
@@ -392,9 +516,15 @@ class TelethonCollector:
 
         saved = 0
         async for msg in self.client.iter_messages(
+<<<<<<< HEAD
             entity=ch.telegram_id,
             limit=self.s.backfill_limit,
             min_id=ch.last_message_id or 0,
+=======
+            entity=entity_override or ch.telegram_id,
+            limit=self.s.backfill_limit,
+            min_id=0 if force_from_latest else ch.last_message_id or 0,
+>>>>>>> gitlab-backend/master
         ):
             if not isinstance(msg, Message) or msg.id is None:
                 continue
@@ -406,10 +536,25 @@ class TelethonCollector:
                     break
 
             await self._rl_backfill.wait()
+<<<<<<< HEAD
             await self._handle_message(msg, edited=False, source="backfill")
             saved += 1
 
         log.info("Backfill done channel_id=%s saved=%s", ch.telegram_id, saved)
+=======
+            await self._handle_message(
+                msg,
+                edited=False,
+                source=history_source_for_backfill(
+                    last_message_id=ch.last_message_id,
+                    force_from_latest=force_from_latest,
+                ),
+            )
+            saved += 1
+
+        log.info("Backfill done channel_id=%s saved=%s", ch.telegram_id, saved)
+        return saved
+>>>>>>> gitlab-backend/master
 
     async def _handle_message(self, msg: Message, edited: bool, source: str) -> None:
         """
@@ -440,12 +585,22 @@ class TelethonCollector:
                 raw["message_url"],
             )
 
+<<<<<<< HEAD
             # 2) backfill/edit: никаких форвардов
             if source in ("backfill", "source_edit", "archive_manual_edit") or edited:
                 return
 
             if self.s.ingest_via_db_jobs and source in ("source", "backfill", "archive_manual"):
                 await self._enqueue_db_ingest(raw, source=source)
+=======
+            # Realtime posts from source channels must become inbox vacancies immediately.
+            # Do not wait for the 08:00 raw-message import. Backfill stays on the daily job.
+            if should_enqueue_telegram_ingest(source, edited=edited):
+                await self._enqueue_db_ingest(raw, source=source)
+                return
+
+            if source == "backfill" or edited:
+>>>>>>> gitlab-backend/master
                 return
 
             # 3) ARCHIVE pipeline: sources -> archive (bot reads archive directly)
@@ -793,6 +948,52 @@ class TelethonCollector:
             return "vacancy"
         return None
 
+<<<<<<< HEAD
+=======
+    async def _enqueue_recent_raw_inbox(self, *, hours: int = 24, limit: int = 300) -> int:
+        rows = await asyncio.to_thread(self._list_recent_raw_without_vacancy, hours, limit)
+        queued = 0
+        for row in rows:
+            await self._enqueue_db_ingest(dict(row), source="source")
+            queued += 1
+        return queued
+
+    def _list_recent_raw_without_vacancy(self, hours: int, limit: int) -> list[dict[str, Any]]:
+        query = text(
+            """
+            SELECT
+              raw.channel_id,
+              raw.message_id,
+              raw.chat_title,
+              raw.sender_id,
+              raw.sender_name,
+              raw.message_url,
+              raw.message_date,
+              raw.edited_at,
+              raw.raw_text,
+              raw.raw_entities,
+              raw.attachment_path,
+              raw.attachment_type
+            FROM tg_messages_raw raw
+            WHERE raw.message_date >= NOW() - (:hours * INTERVAL '1 hour')
+              AND COALESCE(BTRIM(raw.raw_text), '') <> ''
+              AND NOT EXISTS (
+                SELECT 1
+                FROM sources s
+                WHERE s.entity_type = 'vacancy'
+                  AND (
+                    (NULLIF(s.message_url, '') IS NOT NULL AND s.message_url = raw.message_url)
+                    OR (s.channel_id = raw.channel_id AND s.message_id = raw.message_id)
+                  )
+              )
+            ORDER BY raw.message_date DESC
+            LIMIT :limit
+            """
+        )
+        with self.sync_engine.begin() as connection:
+            return list(connection.execute(query, {"hours": max(1, int(hours)), "limit": max(1, int(limit))}).mappings())
+
+>>>>>>> gitlab-backend/master
     async def _enqueue_db_ingest(self, raw: Dict[str, Any], *, source: str) -> None:
         attachment_path = str(raw.get("attachment_path") or "").strip() or None
         attachment_name = Path(attachment_path).name if attachment_path else None
@@ -804,8 +1005,21 @@ class TelethonCollector:
             "sender_id": raw.get("sender_id"),
             "sender_name": raw.get("sender_name"),
             "message_url": raw.get("message_url"),
+<<<<<<< HEAD
             "message_date": (raw.get("message_date").isoformat() if raw.get("message_date") else None),
             "edited_at": (raw.get("edited_at").isoformat() if raw.get("edited_at") else None),
+=======
+            "message_date": (
+                raw.get("message_date").isoformat()
+                if hasattr(raw.get("message_date"), "isoformat")
+                else raw.get("message_date")
+            ),
+            "edited_at": (
+                raw.get("edited_at").isoformat()
+                if hasattr(raw.get("edited_at"), "isoformat")
+                else raw.get("edited_at")
+            ),
+>>>>>>> gitlab-backend/master
             "raw_text": raw.get("raw_text") or "",
             "raw_entities": raw.get("raw_entities"),
             "attachment_path": attachment_path,
@@ -813,6 +1027,10 @@ class TelethonCollector:
             "attachment_mime_type": _attachment_mime_type(attachment_type, attachment_name),
             "source_kind": ("archive_post" if source.startswith("archive_") else "telegram_message"),
             "source_sender_name": raw.get("sender_name"),
+<<<<<<< HEAD
+=======
+            "pipeline_stage": "inbox",
+>>>>>>> gitlab-backend/master
         }
         dedupe_key = f"telegram_ingest:{payload['channel_id']}:{payload['message_id']}:{source}"
         await asyncio.to_thread(
@@ -820,6 +1038,10 @@ class TelethonCollector:
             self.sync_engine,
             payload=payload,
             dedupe_key=dedupe_key,
+<<<<<<< HEAD
+=======
+            requeue_terminal=True,
+>>>>>>> gitlab-backend/master
         )
         log.info(
             "Queued telegram ingest job channel=%s msg=%s source=%s attachment=%s",

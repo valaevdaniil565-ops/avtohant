@@ -1,6 +1,14 @@
+<<<<<<< HEAD
 import os
 import json
 import logging
+=======
+import hashlib
+import os
+import json
+import logging
+import time
+>>>>>>> gitlab-backend/master
 from typing import Any, Dict, Optional
 
 import aiohttp
@@ -8,6 +16,31 @@ import requests
 
 log = logging.getLogger(__name__)
 
+<<<<<<< HEAD
+=======
+# Такой ответ значит «этого пути тут нет», а не «сервер не работает».
+_ENDPOINT_MISSING_STATUSES = frozenset({404, 405, 501})
+_EMBED_ENDPOINTS = ("/api/embeddings", "/api/embed")
+_EMBED_CACHE_LIMIT = 8192
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        value = int(str(os.getenv(name, "")).strip())
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+class OllamaHTTPError(RuntimeError):
+    """Ошибка Ollama с кодом ответа: по нему видно, стоит ли пробовать другой путь."""
+
+    def __init__(self, path: str, status: int, body: str) -> None:
+        super().__init__(f"{path} HTTP {status}: {body[:500]}")
+        self.path = path
+        self.status = status
+
+>>>>>>> gitlab-backend/master
 
 class OllamaClient:
     """
@@ -36,6 +69,7 @@ class OllamaClient:
         self.model = model or os.getenv("LLM_MODEL") or "llama3:8b"
         self.embed_model = embed_model or os.getenv("EMBED_MODEL") or "nomic-embed-text"
         self.timeout_s = timeout_s
+<<<<<<< HEAD
 
     def _post_json_sync(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{self.host}{path}"
@@ -43,6 +77,39 @@ class OllamaClient:
         body = r.text
         if r.status_code >= 400:
             raise RuntimeError(f"{path} HTTP {r.status_code}: {body[:500]}")
+=======
+        self.embed_timeout_s = _env_int("EMBED_TIMEOUT_S", timeout_s)
+        # Если сервер эмбеддингов подряд не отвечает, дальше спрашивать бессмысленно:
+        # на 1300 сообщениях это часы ожидания вместо секунд.
+        self.embed_failure_threshold = _env_int("EMBED_FAILURE_THRESHOLD", 3)
+        self.embed_cooldown_s = _env_int("EMBED_COOLDOWN_S", 300)
+        self._embed_endpoint: str | None = None
+        self._embed_cache: Dict[str, list[float]] = {}
+        self._embed_failures = 0
+        self._embed_paused_until = 0.0
+        self._session: requests.Session | None = None
+
+    def _requests_session(self) -> requests.Session:
+        """Одна сессия на клиент: соединение переиспользуется вместо нового рукопожатия."""
+        if self._session is None:
+            self._session = requests.Session()
+        return self._session
+
+    def _post_json_sync(
+        self,
+        path: str,
+        payload: Dict[str, Any],
+        *,
+        timeout_s: int | None = None,
+    ) -> Dict[str, Any]:
+        url = f"{self.host}{path}"
+        r = self._requests_session().post(
+            url, json=payload, timeout=timeout_s or self.timeout_s
+        )
+        body = r.text
+        if r.status_code >= 400:
+            raise OllamaHTTPError(path, r.status_code, body)
+>>>>>>> gitlab-backend/master
         try:
             return json.loads(body)
         except Exception:
@@ -256,14 +323,77 @@ class OllamaClient:
             return data["raw"].strip()
         return json.dumps(data, ensure_ascii=False).strip()
 
+<<<<<<< HEAD
     def embed(self, text_in: str) -> list[float]:
         """
         Legacy sync embeddings API used by scripts/handlers.
         Returns [] when embedding endpoint is unavailable.
+=======
+    def _embed_cache_key(self, text_value: str) -> str:
+        digest = hashlib.sha256(text_value.encode("utf-8", "replace")).hexdigest()
+        return f"{self.embed_model}:{digest}"
+
+    def _remember_embedding(self, key: str, vector: list[float]) -> None:
+        if len(self._embed_cache) >= _EMBED_CACHE_LIMIT:
+            self._embed_cache.clear()
+        self._embed_cache[key] = list(vector)
+
+    def _embed_endpoint_order(self) -> tuple[str, ...]:
+        """Рабочий путь запоминаем: перебирать оба на каждом сообщении незачем."""
+        if self._embed_endpoint is None:
+            return _EMBED_ENDPOINTS
+        others = tuple(path for path in _EMBED_ENDPOINTS if path != self._embed_endpoint)
+        return (self._embed_endpoint, *others)
+
+    def _embed_payload(self, path: str, text_value: str) -> Dict[str, Any]:
+        if path == "/api/embed":
+            return {"model": self.embed_model, "input": text_value}
+        return {"model": self.embed_model, "prompt": text_value}
+
+    @staticmethod
+    def _parse_embedding(path: str, data: Dict[str, Any]) -> list[float]:
+        vector = data.get("embedding")
+        if isinstance(vector, list) and vector:
+            return vector
+        vectors = data.get("embeddings")
+        if isinstance(vectors, list) and vectors and isinstance(vectors[0], list):
+            return vectors[0]
+        return []
+
+    def _embeddings_paused(self) -> bool:
+        if not self._embed_paused_until:
+            return False
+        if time.monotonic() < self._embed_paused_until:
+            return True
+        # Пауза вышла: даём серверу ещё один шанс, вдруг это была разовая просадка.
+        self._embed_paused_until = 0.0
+        self._embed_failures = 0
+        return False
+
+    def _note_embed_failure(self) -> None:
+        self._embed_failures += 1
+        if self._embed_failures < self.embed_failure_threshold:
+            return
+        self._embed_paused_until = time.monotonic() + self.embed_cooldown_s
+        log.warning(
+            "Embeddings disabled for %ss after %s consecutive failures on %s. "
+            "Records will be saved without embeddings.",
+            self.embed_cooldown_s,
+            self._embed_failures,
+            self.host,
+        )
+
+    def embed(self, text_in: str) -> list[float]:
+        """Считаем эмбеддинг, экономя на повторах и на неотвечающем сервере.
+
+        Раньше каждый вызов вслепую пробовал оба эндпоинта, поэтому при таймауте
+        одно сообщение стоило два полных таймаута, а тысяча сообщений — часы.
+>>>>>>> gitlab-backend/master
         """
         if not self.embed_model:
             return []
 
+<<<<<<< HEAD
         # 1) /api/embeddings
         try:
             data = self._post_json_sync(
@@ -287,6 +417,40 @@ class OllamaClient:
                 return embs[0]
         except Exception:
             pass
+=======
+        text_value = text_in or ""
+        cache_key = self._embed_cache_key(text_value)
+        cached = self._embed_cache.get(cache_key)
+        if cached is not None:
+            return list(cached)
+        if self._embeddings_paused():
+            return []
+
+        for path in self._embed_endpoint_order():
+            try:
+                data = self._post_json_sync(
+                    path,
+                    self._embed_payload(path, text_value),
+                    timeout_s=self.embed_timeout_s,
+                )
+            except OllamaHTTPError as exc:
+                if exc.status in _ENDPOINT_MISSING_STATUSES:
+                    continue
+                self._note_embed_failure()
+                return []
+            except Exception:
+                # Сервер не ответил. Другой путь на том же хосте не поможет,
+                # а второй таймаут удвоит цену сообщения.
+                self._note_embed_failure()
+                return []
+
+            vector = self._parse_embedding(path, data)
+            if vector:
+                self._embed_endpoint = path
+                self._embed_failures = 0
+                self._remember_embedding(cache_key, vector)
+                return list(vector)
+>>>>>>> gitlab-backend/master
 
         return []
 

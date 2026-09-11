@@ -6,12 +6,18 @@
       "QA Manual",
       "Manual QA",
       "тестировщик ручной",
+<<<<<<< HEAD
       "QA Engineer",
       "функциональный тестировщик",
       "qa manual",
       "manual qa",
       "qa",
       "тестировщик",
+=======
+      "функциональный тестировщик",
+      "qa manual",
+      "manual qa",
+>>>>>>> gitlab-backend/master
       "ручное тестирование",
       "функциональное тестирование",
       "Тестировщик (QA): ручное тестирование"
@@ -41,7 +47,10 @@
       "автотестировщик",
       "aqa",
       "qa auto",
+<<<<<<< HEAD
       "automation",
+=======
+>>>>>>> gitlab-backend/master
       "автотесты",
       "pytest",
       "selenium",
@@ -95,6 +104,10 @@
     "label": "Бизнес-аналитик",
     "aliases": [
       "BA",
+<<<<<<< HEAD
+=======
+      "БА",
+>>>>>>> gitlab-backend/master
       "Business Analyst",
       "бизнес аналитик",
       "бизнес-аналитик",
@@ -123,11 +136,23 @@
     "label": "Системный аналитик",
     "aliases": [
       "SA",
+<<<<<<< HEAD
+=======
+      "CA",
+      "СА",
+      "СА/БА",
+      "CA/BA",
+      "SA/BA",
+>>>>>>> gitlab-backend/master
       "System Analyst",
       "системный аналитик",
       "sa",
       "system analyst",
       "api",
+<<<<<<< HEAD
+=======
+      "Full stack аналитик",
+>>>>>>> gitlab-backend/master
       "интеграции",
       "микросервисы",
       "uml",
@@ -159,9 +184,12 @@
       "spring",
       "spring boot",
       "hibernate",
+<<<<<<< HEAD
       "kafka",
       "postgres",
       "microservices",
+=======
+>>>>>>> gitlab-backend/master
       "Java-разработчик"
     ],
     "group": "Backend",
@@ -192,6 +220,11 @@
       "yii",
       "symfony",
       "bitrix",
+<<<<<<< HEAD
+=======
+      "1с-битрикс",
+      "битрикс",
+>>>>>>> gitlab-backend/master
       "backend php",
       "PHP-разработчик"
     ],
@@ -269,19 +302,29 @@
     "label": "Python-разработчик",
     "aliases": [
       "Python Developer",
+<<<<<<< HEAD
       "ML Engineer",
+=======
+>>>>>>> gitlab-backend/master
       "Python engineer",
       "python",
       "django",
       "fastapi",
       "flask",
+<<<<<<< HEAD
       "ml",
       "pytorch",
+=======
+>>>>>>> gitlab-backend/master
       "pandas",
       "backend python",
       "Python-разработчик"
     ],
+<<<<<<< HEAD
     "group": "Backend / ML",
+=======
+    "group": "Backend",
+>>>>>>> gitlab-backend/master
     "grades": [
       "Junior",
       "Middle",
@@ -302,9 +345,13 @@
       "Angular Developer",
       "Frontend Angular",
       "angular",
+<<<<<<< HEAD
       "typescript",
       "rxjs",
       "frontend",
+=======
+      "rxjs",
+>>>>>>> gitlab-backend/master
       "Angular-разработчик"
     ],
     "group": "Frontend",
@@ -330,7 +377,10 @@
       "vue",
       "vue.js",
       "nuxt",
+<<<<<<< HEAD
       "frontend",
+=======
+>>>>>>> gitlab-backend/master
       "Vue-разработчик"
     ],
     "group": "Frontend",
@@ -353,6 +403,7 @@
     "aliases": [
       "React Developer",
       "Frontend React",
+<<<<<<< HEAD
       "JS",
       "TS Developer",
       "react",
@@ -361,6 +412,12 @@
       "javascript",
       "typescript",
       "frontend",
+=======
+      "react",
+      "reactjs",
+      "next.js",
+      "react native",
+>>>>>>> gitlab-backend/master
       "React-разработчик"
     ],
     "group": "Frontend",
@@ -658,6 +715,11 @@
       "Support Engineer",
       "L2",
       "L3",
+<<<<<<< HEAD
+=======
+      "Специалист техподдержки L3",
+      "Специалист техподдержки",
+>>>>>>> gitlab-backend/master
       "инженер поддержки",
       "сопровождение",
       "поддержка",
@@ -688,6 +750,11 @@
       "Data Analyst",
       "DWH Analyst",
       "BI Analyst",
+<<<<<<< HEAD
+=======
+      "Analyst данных",
+      "Аналитик данных",
+>>>>>>> gitlab-backend/master
       "data analyst",
       "дата аналитик",
       "dwh",
@@ -696,6 +763,13 @@
       "tableau",
       "sql",
       "витрины",
+<<<<<<< HEAD
+=======
+      "Data Engineer",
+      "Дата-инженер",
+      "инженер данных",
+      "data engineer",
+>>>>>>> gitlab-backend/master
       "Data/DWH-аналитик"
     ],
     "group": "Data",
@@ -748,12 +822,21 @@
     "aliases": [
       "Software Architect",
       "Solution Architect",
+<<<<<<< HEAD
+=======
+      "System Architect",
+      "Системный архитектор",
+>>>>>>> gitlab-backend/master
       "архитектор решений",
       "архитектор по",
       "solution architect",
       "software architect",
       "архитектура",
       "highload",
+<<<<<<< HEAD
+=======
+      "Архитектор",
+>>>>>>> gitlab-backend/master
       "Архитектор ПО"
     ],
     "group": "Architecture",
@@ -801,6 +884,10 @@
     "aliases": [
       "Project Manager",
       "PM",
+<<<<<<< HEAD
+=======
+      "РП",
+>>>>>>> gitlab-backend/master
       "менеджер проекта",
       "project manager",
       "руководитель проектов",
@@ -808,6 +895,10 @@
       "delivery",
       "планирование",
       "риски",
+<<<<<<< HEAD
+=======
+      "Проектный менеджер",
+>>>>>>> gitlab-backend/master
       "Руководитель проектов"
     ],
     "group": "Management",
@@ -1012,6 +1103,11 @@
       "Windows",
       "Linux administrator",
       "sysadmin",
+<<<<<<< HEAD
+=======
+      "Сис. админ",
+      "Сис админ",
+>>>>>>> gitlab-backend/master
       "системный администратор",
       "windows",
       "linux",
@@ -1162,5 +1258,191 @@
     "priority": "Низкий",
     "source": "Выгрузка задач / требуется ставка",
     "comment": "Добавить как роль из реальной выгрузки; ставку нужно согласовать отдельно."
+<<<<<<< HEAD
   }
 ]
+=======
+  },
+  {
+    "id": "ROLE-043",
+    "label": "C/C++-разработчик",
+    "aliases": [
+      "C/C++",
+      "C++",
+      "C developer",
+      "C++ Developer",
+      "C/C++ Developer",
+      "cpp",
+      "c plus plus",
+      "C/C++-разработчик"
+    ],
+    "group": "Backend / Embedded",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Штатный бенч / ручное расширение справочника",
+    "comment": "Роль нужна для детерминированной нормализации специалистов из штатного бенча."
+  },
+  {
+    "id": "ROLE-044",
+    "label": "Продуктовый аналитик",
+    "aliases": [
+      "Product Analyst",
+      "продуктовый аналитик",
+      "аналитик продукта",
+      "product analyst",
+      "продуктовая аналитика",
+      "Продуктовый аналитик"
+    ],
+    "group": "Analytics",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Ручное расширение справочника",
+    "comment": "Роль встречается в вакансиях партнёров; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-045",
+    "label": "Scrum-мастер",
+    "aliases": [
+      "Scrum Master",
+      "scrum master",
+      "скрам мастер",
+      "скрам-мастер",
+      "agile coach",
+      "аджайл коуч",
+      "Scrum-мастер"
+    ],
+    "group": "Management",
+    "grades": [
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Ручное расширение справочника",
+    "comment": "Роль встречается в вакансиях партнёров; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-046",
+    "label": "Node.js-разработчик",
+    "aliases": [
+      "Node.js Developer",
+      "node.js",
+      "nodejs",
+      "node",
+      "nest.js",
+      "nestjs",
+      "express.js",
+      "нода",
+      "Node.js-разработчик"
+    ],
+    "group": "Backend",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 3,
+    "priority": "Средний",
+    "source": "Ручное расширение справочника",
+    "comment": "Роль встречается в бенчах партнёров; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-047",
+    "label": "Fullstack-разработчик",
+    "aliases": [
+      "Fullstack Developer",
+      "Full Stack Developer",
+      "fullstack",
+      "full stack",
+      "full-stack",
+      "фулстак",
+      "фуллстак",
+      "фулстек",
+      "Fullstack-разработчик"
+    ],
+    "group": "Fullstack",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 2,
+    "priority": "Средний",
+    "source": "Ручное расширение справочника",
+    "comment": "Роль встречается в бенчах партнёров; ставку нужно согласовать отдельно."
+  },
+  {
+    "id": "ROLE-048",
+    "label": "AI-инженер",
+    "aliases": [
+      "AI Engineer",
+      "AI-инженер",
+      "AI инженер",
+      "ИИ-инженер",
+      "ИИ инженер",
+      "LLM Engineer",
+      "LLM-инженер",
+      "LLM инженер",
+      "GenAI Engineer",
+      "GenAI",
+      "RAG Engineer",
+      "ML Engineer",
+      "ML-инженер",
+      "ML инженер",
+      "Machine Learning Engineer",
+      "Prompt Engineer",
+      "pytorch",
+      "tensorflow",
+      "langchain",
+      "llamaindex",
+      "huggingface",
+      "hugging face",
+      "langgraph",
+      "rag",
+      "llm",
+      "openai",
+      "pgvector",
+      "faiss",
+      "chroma",
+      "transformers",
+      "python"
+    ],
+    "group": "ML / AI",
+    "grades": [
+      "Junior",
+      "Middle",
+      "Senior"
+    ],
+    "junior_rate": null,
+    "middle_rate": null,
+    "senior_rate": null,
+    "frequency": 1,
+    "priority": "Средний",
+    "source": "Ручное расширение справочника",
+    "comment": "Стартовый стек: Python, PyTorch/TensorFlow, LLM/RAG, LangChain/LlamaIndex, Hugging Face, OpenAI, векторные БД, агенты/MCP. Дополнить алиасы и ставки отдельно."
+  }
+]
+>>>>>>> gitlab-backend/master

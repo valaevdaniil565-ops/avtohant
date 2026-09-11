@@ -23,7 +23,11 @@ async def main():
 
     api_id = int(os.getenv("TG_API_ID", "0"))
     api_hash = os.getenv("TG_API_HASH", "").strip()
+<<<<<<< HEAD
     session_name = os.getenv("TG_SESSION_NAME", "storage/sessions/collector").strip()
+=======
+    session_name = (os.getenv("TG_SESSION_NAME") or os.getenv("TG_SESSION") or "storage/sessions/collector").strip()
+>>>>>>> gitlab-backend/master
 
     if not api_id or not api_hash:
         raise SystemExit("TG_API_ID/TG_API_HASH не заданы")

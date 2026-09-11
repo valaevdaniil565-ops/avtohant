@@ -1,8 +1,23 @@
+<<<<<<< HEAD
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
 from app.use_cases import imports as import_use_cases
 from app.services.audit_log import write_audit_event
 from app.use_cases.jobs import enqueue_file_import, enqueue_text_import, enqueue_url_import, get_job, list_jobs
+=======
+from __future__ import annotations
+
+import io
+
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+
+from app.use_cases import imports as import_use_cases
+from app.services.audit_log import write_audit_event
+from app.use_cases.jobs import enqueue_file_import, enqueue_text_import, enqueue_url_import, get_job, list_jobs, run_job_once
+>>>>>>> gitlab-backend/master
 from app.use_cases.source_trace import list_recent_imports
 from backend.app.api.deps import get_ollama_client, get_repo, get_source_fetcher
 from backend.app.api.schemas import ImportImmediateResponse, ImportJobAcceptedResponse, ImportJobListResponse, ImportJobStatusResponse, ImportSummaryResponse, TextImportRequest, UrlImportRequest
@@ -10,6 +25,49 @@ from backend.app.db.session import get_engine
 
 router = APIRouter()
 
+<<<<<<< HEAD
+=======
+SPECIALIST_TEMPLATE_HEADERS = [
+    "Источник",
+    "ФИО",
+    "Роль",
+    "Грейд",
+    "Ставка",
+    "CV / таблица",
+]
+
+SPECIALIST_TEMPLATE_FILENAME = "autorecruiter_specialists_template.xlsx"
+
+
+def _build_specialists_template_xlsx() -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "bench"
+    sheet.append(SPECIALIST_TEMPLATE_HEADERS)
+    sheet.append([
+        "База кандидатов",
+        "Михаил Р.",
+        "Тестировщик (QA): ручное тестирование",
+        "Middle+",
+        2100,
+        "Открыть CV",
+    ])
+    sheet["F2"].hyperlink = "https://disk.360.yandex.ru/d/EQpi7VsQwGSoIw"
+    sheet["F2"].style = "Hyperlink"
+    sheet.freeze_panes = "A2"
+    header_fill = PatternFill("solid", fgColor="FFF4B000")
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+        cell.fill = header_fill
+    widths = [24, 24, 38, 14, 12, 34]
+    for index, width in enumerate(widths, start=1):
+        sheet.column_dimensions[chr(64 + index)].width = width
+
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+>>>>>>> gitlab-backend/master
 
 def _summary_response(summary: import_use_cases.ImportSummary) -> ImportImmediateResponse:
     return ImportImmediateResponse(
@@ -17,6 +75,12 @@ def _summary_response(summary: import_use_cases.ImportSummary) -> ImportImmediat
         summary=ImportSummaryResponse(
             vacancies=summary.vacancies,
             specialists=summary.specialists,
+<<<<<<< HEAD
+=======
+            new_specialists=summary.new_specialists,
+            changed_specialists=summary.changed_specialists,
+            deleted_specialists=summary.deleted_specialists,
+>>>>>>> gitlab-backend/master
             skipped=summary.skipped,
             hidden=summary.hidden,
             errors=list(summary.errors),
@@ -58,6 +122,19 @@ def list_recent_import_jobs(limit: int = 10) -> ImportJobListResponse:
     )
 
 
+<<<<<<< HEAD
+=======
+@router.get("/specialists-template")
+def download_specialists_template() -> StreamingResponse:
+    data = _build_specialists_template_xlsx()
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{SPECIALIST_TEMPLATE_FILENAME}"'},
+    )
+
+
+>>>>>>> gitlab-backend/master
 @router.get("/{job_id}", response_model=ImportJobStatusResponse)
 def get_import_job(job_id: str) -> ImportJobStatusResponse:
     job = get_job(get_engine(), job_id)
@@ -148,6 +225,10 @@ def import_url_sync(payload: UrlImportRequest) -> ImportImmediateResponse:
 
 @router.post("/file", response_model=ImportJobAcceptedResponse, status_code=status.HTTP_202_ACCEPTED)
 async def import_file(
+<<<<<<< HEAD
+=======
+    background_tasks: BackgroundTasks,
+>>>>>>> gitlab-backend/master
     file: UploadFile = File(...),
     forced_type: str | None = Form(default=None),
     bench_origin: str | None = Form(default=None),
@@ -160,7 +241,11 @@ async def import_file(
         mime_type=str(file.content_type or "application/octet-stream"),
         data=data,
         forced_type=(forced_type if forced_type in {"VACANCY", "BENCH"} else None),
+<<<<<<< HEAD
         bench_origin=(bench_origin if bench_origin in {"own", "partner"} else None),
+=======
+        bench_origin=(bench_origin if bench_origin in {"own", "partner", "talentix"} else None),
+>>>>>>> gitlab-backend/master
     )
     write_audit_event(
         engine,
@@ -169,6 +254,18 @@ async def import_file(
         entity_id=job.id,
         payload={"filename": str(file.filename or "upload.bin"), "forced_type": forced_type, "bench_origin": bench_origin},
     )
+<<<<<<< HEAD
+=======
+    background_tasks.add_task(
+        run_job_once,
+        engine,
+        job.id,
+        repo=get_repo(),
+        ollama=get_ollama_client(),
+        source_fetcher=get_source_fetcher(),
+        worker_id="api-import-file",
+    )
+>>>>>>> gitlab-backend/master
     return ImportJobAcceptedResponse(job_id=job.id, status=job.status)
 
 
@@ -189,7 +286,11 @@ async def import_file_sync(
         mime_type=str(file.content_type or "application/octet-stream"),
         data=data,
         forced_type=(forced_type if forced_type in {"VACANCY", "BENCH"} else None),
+<<<<<<< HEAD
         bench_origin=(bench_origin if bench_origin in {"own", "partner"} else None),
+=======
+        bench_origin=(bench_origin if bench_origin in {"own", "partner", "talentix"} else None),
+>>>>>>> gitlab-backend/master
     )
     write_audit_event(
         engine,

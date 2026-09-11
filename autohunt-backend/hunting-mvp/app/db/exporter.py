@@ -12,6 +12,12 @@ from openpyxl import Workbook
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+<<<<<<< HEAD
+=======
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.use_cases import matching as matching_use_cases
+
+>>>>>>> gitlab-backend/master
 
 def _fetch(engine: Engine, sql: str, params: dict | None = None) -> tuple[list[str], list[tuple]]:
     with engine.begin() as c:
@@ -88,6 +94,12 @@ def export_xlsx_bytes(engine: Engine, only_active: bool) -> bytes:
     """
     wb = Workbook()
     wb.remove(wb.active)
+<<<<<<< HEAD
+=======
+    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL)
+    visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
+    active_vacancy_filter = matching_use_cases._active_vacancy_filter_sql("v")
+>>>>>>> gitlab-backend/master
 
     def add_sheet(name: str, cols: list[str], rows: list[tuple]):
         ws = wb.create_sheet(title=name)
@@ -96,36 +108,74 @@ def export_xlsx_bytes(engine: Engine, only_active: bool) -> bytes:
             ws.append([_excelify(x) for x in r])
 
     if only_active:
+<<<<<<< HEAD
         cols, rows = _fetch(engine, "SELECT * FROM specialists WHERE status='active' ORDER BY created_at DESC")
         add_sheet("specialists", cols, rows)
 
         cols, rows = _fetch(engine, "SELECT * FROM vacancies WHERE status='active' ORDER BY created_at DESC")
+=======
+        cols, rows = _fetch(
+            engine,
+            f"SELECT s.* FROM specialists s WHERE {visible_specialist_filter} ORDER BY s.created_at DESC",
+            {"own_url": own_url},
+        )
+        add_sheet("specialists", cols, rows)
+
+        cols, rows = _fetch(
+            engine,
+            f"SELECT v.* FROM vacancies v WHERE {active_vacancy_filter} ORDER BY v.created_at DESC",
+        )
+>>>>>>> gitlab-backend/master
         add_sheet("vacancies", cols, rows)
 
         cols, rows = _fetch(
             engine,
+<<<<<<< HEAD
             """
+=======
+            f"""
+>>>>>>> gitlab-backend/master
             SELECT s.*
             FROM sources s
             LEFT JOIN vacancies v ON s.entity_type='vacancy' AND s.entity_id=v.id
             LEFT JOIN specialists sp ON s.entity_type='specialist' AND s.entity_id=sp.id
+<<<<<<< HEAD
             WHERE (v.id IS NOT NULL AND v.status='active')
                OR (sp.id IS NOT NULL AND sp.status='active')
             ORDER BY s.created_at DESC
             """,
+=======
+            WHERE (v.id IS NOT NULL AND {active_vacancy_filter})
+               OR (sp.id IS NOT NULL AND {matching_use_cases._visible_specialist_filter_sql("sp")})
+            ORDER BY s.created_at DESC
+            """,
+            {"own_url": own_url},
+>>>>>>> gitlab-backend/master
         )
         add_sheet("sources", cols, rows)
 
         cols, rows = _fetch(
             engine,
+<<<<<<< HEAD
             """
+=======
+            f"""
+>>>>>>> gitlab-backend/master
             SELECT m.*
             FROM matches m
             JOIN vacancies v ON m.vacancy_id=v.id
             JOIN specialists s ON m.specialist_id=s.id
+<<<<<<< HEAD
             WHERE v.status='active' AND s.status='active'
             ORDER BY m.created_at DESC
             """,
+=======
+            WHERE {active_vacancy_filter}
+              AND {visible_specialist_filter}
+            ORDER BY m.created_at DESC
+            """,
+            {"own_url": own_url},
+>>>>>>> gitlab-backend/master
         )
         add_sheet("matches", cols, rows)
     else:

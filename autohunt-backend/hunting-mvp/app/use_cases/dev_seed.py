@@ -123,7 +123,11 @@ def seed_demo_data(engine, repo: Repo) -> dict[str, int]:
     specialist_ids: list[str] = []
 
     for idx, item in enumerate(vacancies, start=1):
+<<<<<<< HEAD
         vacancy_id = repo.upsert_vacancy(item, item["original_text"], None, "active")
+=======
+        vacancy_id, _created = repo.upsert_vacancy(item, item["original_text"], None, "active")
+>>>>>>> gitlab-backend/master
         vacancy_ids.append(vacancy_id)
         _insert_source(
             engine,

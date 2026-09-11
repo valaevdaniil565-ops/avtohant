@@ -19,9 +19,18 @@ aiohttp>=3.9,<4
 fastapi==0.115.0
 uvicorn[standard]==0.30.6
 python-multipart==0.0.22
+<<<<<<< HEAD
 
 # --- telegram ---
 telethon==1.36.0
+=======
+# audit/PRIORITY.md, К1 (backend) -- login rate limiting (see app/services/rate_limit.py)
+slowapi==0.1.9
+
+# --- telegram ---
+telethon==1.36.0
+PySocks>=1.7,<2
+>>>>>>> gitlab-backend/master
 python-telegram-bot==21.4
 
 

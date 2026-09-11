@@ -25,6 +25,66 @@ class SourceTraceItem(BaseModel):
     created_at: datetime
 
 
+<<<<<<< HEAD
+=======
+class AuthUser(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    role: str
+    is_active: bool = True
+    created_at: Optional[datetime] = None
+    last_login_at: Optional[datetime] = None
+
+
+class AuthLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class AuthRegisterRequest(BaseModel):
+    email: str
+    password: str
+    full_name: str = ""
+
+
+class AuthLoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+    user: AuthUser
+
+
+class AuthMeResponse(BaseModel):
+    user: AuthUser
+
+
+class AuthLogoutResponse(BaseModel):
+    status: str
+
+
+class AuthRegisterResponse(BaseModel):
+    status: str
+    user: AuthUser
+
+
+class AuthUserListResponse(BaseModel):
+    items: list[AuthUser]
+    total: int
+
+
+class AuthUserUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[Literal["admin", "user"]] = None
+    is_active: Optional[bool] = None
+
+
+class AuthUserMutationResponse(BaseModel):
+    status: str
+    user: AuthUser
+
+
+>>>>>>> gitlab-backend/master
 class EntitySourceResponse(BaseModel):
     entity_type: Literal["vacancy", "specialist"]
     entity_id: str
@@ -32,7 +92,14 @@ class EntitySourceResponse(BaseModel):
 
 
 class EntityBase(BaseModel):
+<<<<<<< HEAD
     id: str
+=======
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    title: Optional[str] = None
+>>>>>>> gitlab-backend/master
     role: str
     canonical_role: Optional[str] = None
     role_alias: Optional[str] = None
@@ -62,13 +129,28 @@ class EntityBase(BaseModel):
 class VacancyItem(EntityBase):
     company: Optional[str] = None
     is_strategic: Optional[bool] = None
+<<<<<<< HEAD
     close_reason: Optional[str] = None
     closed_at: Optional[datetime] = None
+=======
+    deadline_at: Optional[datetime] = None
+    close_reason: Optional[str] = None
+    closed_at: Optional[datetime] = None
+    pipeline_stage: Optional[str] = None
+>>>>>>> gitlab-backend/master
 
 
 class SpecialistItem(EntityBase):
     is_internal: Optional[bool] = None
+<<<<<<< HEAD
     hired_at: Optional[datetime] = None
+=======
+    is_own_bench_source: Optional[bool] = None
+    hired_at: Optional[datetime] = None
+    match_count: int = 0
+    public_id: Optional[int] = None
+    name: Optional[str] = None
+>>>>>>> gitlab-backend/master
 
 
 class VacancyListResponse(BaseModel):
@@ -85,6 +167,15 @@ class SpecialistListResponse(BaseModel):
     offset: int
 
 
+<<<<<<< HEAD
+=======
+class SpecialistTotalsResponse(BaseModel):
+    all: int
+    own: int
+    partner: int
+
+
+>>>>>>> gitlab-backend/master
 class VacancyDetailResponse(BaseModel):
     item: VacancyItem
     sources: list[SourceTraceItem]
@@ -96,6 +187,11 @@ class SpecialistDetailResponse(BaseModel):
 
 
 class MatchScoreComponents(BaseModel):
+<<<<<<< HEAD
+=======
+    primary_score: float = 0.0
+    stack_score: float = 0.0
+>>>>>>> gitlab-backend/master
     semantic_score: float
     secondary_score: float
     grade_score: float
@@ -103,6 +199,10 @@ class MatchScoreComponents(BaseModel):
     location_score: float
     final_score: float
     stack_overlap: list[str] = Field(default_factory=list)
+<<<<<<< HEAD
+=======
+    breakdown: dict[str, Any] = Field(default_factory=dict)
+>>>>>>> gitlab-backend/master
 
 
 class MatchHit(BaseModel):
@@ -129,6 +229,22 @@ class MatchListResponse(BaseModel):
     total: int
 
 
+<<<<<<< HEAD
+=======
+class VacancyMatchStartResponse(BaseModel):
+    entity_type: Literal["vacancy"] = "vacancy"
+    entity_id: str
+    job_id: str
+    status: str
+    items: list[MatchHit] = Field(default_factory=list)
+    total: int = 0
+    progress: int = 0
+    matched_so_far: int = 0
+    async_mode: bool = True
+    phase: Optional[str] = None
+
+
+>>>>>>> gitlab-backend/master
 class ManualRunRequest(BaseModel):
     mode: Literal["vacancy", "bench"]
     text: str
@@ -149,6 +265,11 @@ class ManualRunItem(BaseModel):
     tags: list[str] = Field(default_factory=list)
     overlap: list[str] = Field(default_factory=list)
     score: int = 0
+<<<<<<< HEAD
+=======
+    score_explanation: Optional[str] = None
+    score_components: dict[str, Any] = Field(default_factory=dict)
+>>>>>>> gitlab-backend/master
     kind_label: str
     source_bucket: Optional[str] = None
     source_bucket_label: Optional[str] = None
@@ -166,6 +287,12 @@ class ManualRunResponse(BaseModel):
     title: str
     description: str
     matched_profile: Optional[str] = None
+<<<<<<< HEAD
+=======
+    manual_import_job_id: Optional[str] = None
+    imported_vacancies: int = 0
+    import_status: Optional[str] = None
+>>>>>>> gitlab-backend/master
     items: list[ManualRunItem] = Field(default_factory=list)
     sections: list[ManualRunSection] = Field(default_factory=list)
 
@@ -173,13 +300,21 @@ class ManualRunResponse(BaseModel):
 class TextImportRequest(BaseModel):
     text: str
     forced_type: Optional[Literal["VACANCY", "BENCH"]] = None
+<<<<<<< HEAD
     bench_origin: Optional[Literal["own", "partner"]] = None
+=======
+    bench_origin: Optional[Literal["own", "partner", "talentix"]] = None
+>>>>>>> gitlab-backend/master
 
 
 class UrlImportRequest(BaseModel):
     url: str
     forced_type: Optional[Literal["VACANCY", "BENCH"]] = None
+<<<<<<< HEAD
     bench_origin: Optional[Literal["own", "partner"]] = None
+=======
+    bench_origin: Optional[Literal["own", "partner", "talentix"]] = None
+>>>>>>> gitlab-backend/master
 
 
 class HideBySourceRequest(BaseModel):
@@ -194,6 +329,12 @@ class ImportEntityRef(BaseModel):
 class ImportSummaryResponse(BaseModel):
     vacancies: int = 0
     specialists: int = 0
+<<<<<<< HEAD
+=======
+    new_specialists: int = 0
+    changed_specialists: int = 0
+    deleted_specialists: int = 0
+>>>>>>> gitlab-backend/master
     skipped: int = 0
     hidden: int = 0
     errors: list[str] = Field(default_factory=list)
@@ -273,6 +414,22 @@ class ExportSaveResponse(BaseModel):
     rows: int
 
 
+<<<<<<< HEAD
+=======
+class ExportSheetRequest(BaseModel):
+    title: str
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+
+
+class ExportXlsxRequest(BaseModel):
+    filename: str
+    sheets: list[ExportSheetRequest] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+
+
+>>>>>>> gitlab-backend/master
 class OwnBenchStatusPayload(BaseModel):
     last_success_at: Optional[str] = None
     last_success_label: Optional[str] = None
@@ -412,14 +569,25 @@ class AdminOverviewResponse(BaseModel):
     counts: dict[str, int] = Field(default_factory=dict)
     jobs: dict[str, int] = Field(default_factory=dict)
     own_bench: dict[str, Any] = Field(default_factory=dict)
+<<<<<<< HEAD
+=======
+    activity: dict[str, Any] = Field(default_factory=dict)
+>>>>>>> gitlab-backend/master
     recent_imports: list[dict[str, Any]] = Field(default_factory=list)
     recent_sources: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class TelegramChannelItem(BaseModel):
+<<<<<<< HEAD
     telegram_id: int
     title: str
     username: Optional[str] = None
+=======
+    telegram_id: Optional[int] = None
+    title: str
+    username: Optional[str] = None
+    channel_ref: Optional[str] = None
+>>>>>>> gitlab-backend/master
     source_kind: Literal["chat", "channel", "vacancy", "bench"] = "chat"
     is_active: bool = True
     last_message_id: int = 0
@@ -442,22 +610,62 @@ class TelegramChannelListResponse(BaseModel):
 
 class TelegramImportResponse(BaseModel):
     status: str
+<<<<<<< HEAD
+=======
+    load_vacancies_job_id: Optional[str] = None
+    load_vacancies_background_started: bool = False
+>>>>>>> gitlab-backend/master
     selected_messages: int = 0
     imported_vacancies: int = 0
     skipped: int = 0
     hidden: int = 0
+<<<<<<< HEAD
+=======
+    default_channels_configured: int = 0
+    default_channels_ensured: int = 0
+    telegram_backfill_channels: int = 0
+    telegram_backfill_saved_messages: int = 0
+    closed_vacancies: int = 0
+    processed_vacancies: int = 0
+    updated_matches: int = 0
+    removed_matches: int = 0
+    replaced_matches: int = 0
+    matching_rebuild_started: bool = False
+    promoted_inbox_vacancies: int = 0
+>>>>>>> gitlab-backend/master
     errors: list[str] = Field(default_factory=list)
     entity_refs: list[ImportEntityRef] = Field(default_factory=list)
 
 
+<<<<<<< HEAD
 class MatchingRebuildResponse(BaseModel):
     status: str
     processed_vacancies: int = 0
     updated_matches: int = 0
+=======
+class TestInboxVacancyResponse(BaseModel):
+    status: str
+    vacancy_id: Optional[str] = None
+    pipeline_stage: str = "inbox"
+    source_title: str = "Matcher Test Inbox"
+    imported_vacancies: int = 0
+    errors: list[str] = Field(default_factory=list)
+
+
+class MatchingRebuildResponse(BaseModel):
+    status: str
+    matching_rebuild_background_started: bool = False
+    matching_rebuild_job_id: Optional[str] = None
+    processed_vacancies: int = 0
+    updated_matches: int = 0
+    removed_matches: int = 0
+    replaced_matches: int = 0
+>>>>>>> gitlab-backend/master
 
 
 class FullRefreshResponse(BaseModel):
     status: str
+<<<<<<< HEAD
     telegram_selected_messages: int = 0
     telegram_imported_vacancies: int = 0
     closed_vacancies: int = 0
@@ -466,6 +674,33 @@ class FullRefreshResponse(BaseModel):
     updated_matches: int = 0
     own_bench_job_id: Optional[str] = None
     partner_sync_job_id: Optional[str] = None
+=======
+    full_refresh_job_id: Optional[str] = None
+    full_refresh_background_started: bool = False
+    vacancy_reset_done: bool = False
+    vacancy_reset_skipped: bool = False
+    tg_raw_messages: int = 0
+    reset_vacancies: int = 0
+    reset_vacancy_sources: int = 0
+    reset_matches: int = 0
+    telegram_selected_messages: int = 0
+    telegram_backfill_channels: int = 0
+    telegram_backfill_saved_messages: int = 0
+    telegram_imported_vacancies: int = 0
+    closed_vacancies: int = 0
+    hidden_unmapped_vacancies: int = 0
+    hidden_unmapped_specialists: int = 0
+    restored_table_specialists: int = 0
+    stale_matches_removed: int = 0
+    processed_vacancies: int = 0
+    updated_matches: int = 0
+    removed_matches: int = 0
+    replaced_matches: int = 0
+    matching_rebuild_started: bool = False
+    own_bench_job_id: Optional[str] = None
+    partner_sync_job_id: Optional[str] = None
+    promoted_inbox_vacancies: int = 0
+>>>>>>> gitlab-backend/master
     errors: list[str] = Field(default_factory=list)
 
 
@@ -473,6 +708,10 @@ class VacancyStatusReconcileResponse(BaseModel):
     status: str
     processed_vacancies: int = 0
     closed_vacancies: int = 0
+<<<<<<< HEAD
+=======
+    deleted_vacancies: int = 0
+>>>>>>> gitlab-backend/master
 
 
 class PartnerBenchSourceItem(BaseModel):

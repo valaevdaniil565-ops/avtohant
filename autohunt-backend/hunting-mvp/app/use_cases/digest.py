@@ -6,6 +6,12 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
+<<<<<<< HEAD
+=======
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.use_cases import matching as matching_use_cases
+
+>>>>>>> gitlab-backend/master
 MSK = ZoneInfo("Europe/Moscow")
 
 
@@ -14,6 +20,15 @@ def fetch_digest_rows(engine, table: str, ts_column: str, window_start: datetime
     extra_where = ""
     if ts_column == "updated_at":
         extra_where = "AND e.created_at < :window_start AND e.updated_at > e.created_at"
+<<<<<<< HEAD
+=======
+    own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL)
+    visibility_where = (
+        matching_use_cases._active_vacancy_filter_sql("e")
+        if table == "vacancies"
+        else matching_use_cases._visible_specialist_filter_sql("e")
+    )
+>>>>>>> gitlab-backend/master
     query = text(
         f"""
         SELECT
@@ -39,7 +54,11 @@ def fetch_digest_rows(engine, table: str, ts_column: str, window_start: datetime
             LIMIT 1
           ) AS source_display
         FROM {table} e
+<<<<<<< HEAD
         WHERE e.status <> 'hidden'
+=======
+        WHERE {visibility_where}
+>>>>>>> gitlab-backend/master
           AND e.{ts_column} >= :window_start
           AND e.{ts_column} < :window_end
           {extra_where}
@@ -50,7 +69,11 @@ def fetch_digest_rows(engine, table: str, ts_column: str, window_start: datetime
     with engine.begin() as connection:
         rows = connection.execute(
             query,
+<<<<<<< HEAD
             {"entity_type": entity_type, "window_start": window_start, "window_end": window_end},
+=======
+            {"entity_type": entity_type, "window_start": window_start, "window_end": window_end, "own_url": own_url},
+>>>>>>> gitlab-backend/master
         ).mappings().all()
     return [dict(row) for row in rows]
 

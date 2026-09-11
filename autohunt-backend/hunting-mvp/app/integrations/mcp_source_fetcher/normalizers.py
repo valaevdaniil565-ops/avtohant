@@ -3,11 +3,16 @@ from __future__ import annotations
 import csv
 import html
 import io
+<<<<<<< HEAD
+=======
+import os
+>>>>>>> gitlab-backend/master
 import re
 import zipfile
 from typing import cast
 from xml.etree import ElementTree as ET
 
+<<<<<<< HEAD
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
@@ -15,6 +20,20 @@ from .schemas import NormalizedItem
 
 _HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "name": ("имя", "фио", "кандидат", "специалист"),
+=======
+import openpyxl.reader.excel as openpyxl_excel
+from openpyxl import load_workbook
+from pypdf import PdfReader
+
+from app.services.grade_catalog import normalize_grade
+
+from .schemas import NormalizedItem
+
+_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
+    # Bare "кандидат"/"специалист" must NOT map to name: headers like
+    # "Требования к кандидату" would otherwise become ФИО.
+    "name": ("имя", "фио"),
+>>>>>>> gitlab-backend/master
     "role": ("роль", "role", "позиция", "вакансия", "должность", "специализация", "специалицация", "title"),
     "stack": ("стек", "стэк", "stack", "технолог", "skills", "skill", "tool", "инструмент"),
     "grade": ("грейд", "уровень", "seniority", "grade"),
@@ -22,7 +41,11 @@ _HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "availability": ("готовность", "доступност", "availability", "start"),
     "location": ("локац", "город", "страна", "регион", "location"),
     "rate": ("ставк", "рейт", "rate", "salary", "cost", "budget"),
+<<<<<<< HEAD
     "resume_url": ("резюме", "cv", "resume", "ссылка"),
+=======
+    "resume_url": ("резюме", "cv", "resume", "ссылка на cv", "ссылка на резюме", "ссылка cv"),
+>>>>>>> gitlab-backend/master
     "company": ("компан", "company"),
     "client": ("клиент", "заказчик", "client"),
     "work_format": ("формат", "удален", "remote", "office", "hybrid"),
@@ -30,11 +53,46 @@ _HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "requirements": ("требован", "навык", "must have"),
     "responsibilities": ("обязанност", "задач", "responsibilit"),
     "description": ("описание", "комментар", "note", "about"),
+<<<<<<< HEAD
 }
 
 _GRADE_RE = re.compile(r"(?i)\b(junior|middle\+?|senior|lead|architect|staff|principal|head)\b")
 _ENGLISH_RE = re.compile(r"(?i)\b(a1|a2|b1|b2|c1|c2|upper[- ]?intermediate|intermediate|advanced|fluent|native)\b")
 _RATE_RE = re.compile(r"(?i)(\d[\d\s]{2,})(?:\s*(₽|руб|rub|\$|usd|eur|€))?")
+=======
+    "talentix_labels": ("метк", "тег", "label", "tag", "статус", "воронк", "этап"),
+}
+
+_HEADER_ALIASES["name"] += (
+    "name",
+    "full name",
+    "fullname",
+    "fio",
+    "фио",
+    "имя",
+    "фио кандидата",
+    "фио специалиста",
+    "имя кандидата",
+    "имя специалиста",
+    "candidate name",
+    "specialist name",
+    "сотрудник",
+    "сотрудник фио",
+)
+_HEADER_ALIASES["role"] += ("роль", "позиция", "должность", "специализация")
+_HEADER_ALIASES["stack"] += ("стек", "стэк", "технологии", "навыки")
+_HEADER_ALIASES["grade"] += ("грейд", "уровень")
+_HEADER_ALIASES["location"] += ("локация", "город", "страна", "регион")
+_HEADER_ALIASES["rate"] += ("ставка", "рейт", "цена", "стоимость")
+_HEADER_ALIASES["resume_url"] += ("резюме", "ссылка на cv", "ссылка на резюме", "ссылка cv", "cv")
+_HEADER_ALIASES["company"] += ("компания", "партнер", "партнёр", "partner", "источник", "source")
+_HEADER_ALIASES["description"] += ("описание", "комментарий", "comment", "notes")
+
+_GRADE_RE = re.compile(r"(?i)(?<![a-z])(junior\+?|middle[-+]?|senior[-+]?|lead)(?![a-z])")
+_ENGLISH_RE = re.compile(r"(?i)\b(a1|a2|b1|b2|c1|c2|upper[- ]?intermediate|intermediate|advanced|fluent|native)\b")
+_RATE_RE = re.compile(r"(?i)(\d[\d\s]{2,})(?:\s*(₽|руб|rub|\$|usd|eur|€))?")
+_URL_RE = re.compile(r"https?://[^\s,;]+", re.IGNORECASE)
+>>>>>>> gitlab-backend/master
 _ROLEISH_RE = re.compile(
     r"(?i)\b(analyst|designer|developer|engineer|qa|devops|manager|architect|разработ|аналит|дизайн|тест|архитект|менедж)\w*\b"
 )
@@ -180,6 +238,7 @@ def xlsx_bytes_to_items(data: bytes, source_url: str, *, max_items: int = 200) -
     return items
 
 
+<<<<<<< HEAD
 def xlsx_bytes_to_items_with_summary(data: bytes, source_url: str, *, max_items: int = 200) -> tuple[list[NormalizedItem], dict[str, object]]:
     wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     items: list[NormalizedItem] = []
@@ -188,6 +247,52 @@ def xlsx_bytes_to_items_with_summary(data: bytes, source_url: str, *, max_items:
         rows: list[list[str]] = []
         for r in ws.iter_rows(values_only=True):
             rows.append([_cell_to_str(c) for c in r])
+=======
+def _strip_xlsx_cell_style_refs(data: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+        for info in src.infolist():
+            payload = src.read(info.filename)
+            if info.filename.startswith("xl/worksheets/") and info.filename.endswith(".xml"):
+                payload = re.sub(rb'\s+s="\d+"', b"", payload)
+                payload = re.sub(rb'\s+style="\d+"', b"", payload)
+            dst.writestr(info, payload)
+    return out.getvalue()
+
+
+def _load_xlsx_workbook(data: bytes):
+    try:
+        return load_workbook(io.BytesIO(data), read_only=False, data_only=True)
+    except ValueError as exc:
+        if "stylesheet" not in str(exc).lower():
+            raise
+        original_apply_stylesheet = openpyxl_excel.apply_stylesheet
+        try:
+            openpyxl_excel.apply_stylesheet = lambda archive, wb: None
+            return load_workbook(io.BytesIO(_strip_xlsx_cell_style_refs(data)), read_only=False, data_only=True)
+        finally:
+            openpyxl_excel.apply_stylesheet = original_apply_stylesheet
+
+
+def xlsx_bytes_to_items_with_summary(data: bytes, source_url: str, *, max_items: int = 200) -> tuple[list[NormalizedItem], dict[str, object]]:
+    include_hidden_rows = os.getenv("SOURCE_FETCHER_INCLUDE_HIDDEN_ROWS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    wb = _load_xlsx_workbook(data)
+    items: list[NormalizedItem] = []
+    sheet_summaries: list[dict[str, object]] = []
+    for ws in wb.worksheets:
+        if getattr(ws, "sheet_state", "visible") != "visible":
+            continue
+        rows: list[list[str]] = []
+        for row_idx in range(1, ws.max_row + 1):
+            if not include_hidden_rows and bool(ws.row_dimensions[row_idx].hidden):
+                continue
+            rows.append([_xlsx_cell_to_str(ws.cell(row=row_idx, column=col_idx)) for col_idx in range(1, ws.max_column + 1)])
+>>>>>>> gitlab-backend/master
         ws_items, sheet_summary = normalize_table_rows_with_summary(
             rows,
             source_url,
@@ -267,6 +372,20 @@ def _cell_to_str(v: object) -> str:
     return str(v).strip()
 
 
+<<<<<<< HEAD
+=======
+def _xlsx_cell_to_str(cell) -> str:
+    value = _cell_to_str(getattr(cell, "value", None))
+    hyperlink = getattr(cell, "hyperlink", None)
+    target = ""
+    if hyperlink is not None:
+        target = str(getattr(hyperlink, "target", None) or getattr(hyperlink, "location", None) or "").strip()
+    if target and target not in value:
+        return f"{value} {target}".strip()
+    return value
+
+
+>>>>>>> gitlab-backend/master
 def _detect_header_row(rows: list[list[str]]) -> int:
     best_idx = 0
     best_score = float("-inf")
@@ -325,7 +444,16 @@ def _classify_sheet(sheet_name: str, rows: list[list[str]]) -> dict[str, object]
 
 
 def _split_sheet_into_table_blocks(rows: list[list[str]]) -> list[dict[str, object]]:
+<<<<<<< HEAD
     header_indices = [idx for idx, row in enumerate(rows) if _is_header_row_candidate(row)]
+=======
+    detected_header_indices = [idx for idx, row in enumerate(rows) if _is_header_row_candidate(row)]
+    header_indices: list[int] = []
+    for idx in detected_header_indices:
+        if header_indices and idx == header_indices[-1] + 1:
+            continue
+        header_indices.append(idx)
+>>>>>>> gitlab-backend/master
     if not header_indices and rows:
         candidate = _detect_header_row([r for r in rows if any((c or "").strip() for c in r)])
         nonempty_indices = [idx for idx, row in enumerate(rows) if any((c or "").strip() for c in row)]
@@ -397,6 +525,10 @@ def _normalize_table_block(
             canonical = canonical_headers[i] if i < len(canonical_headers) else None
             if canonical and canonical not in row_map:
                 row_map[canonical] = v
+<<<<<<< HEAD
+=======
+            row_map.setdefault(f"Column {i + 1}", v)
+>>>>>>> gitlab-backend/master
             display_lines.append(f"{col}: {v}")
         if not display_lines:
             _inc_counter(cast(dict[str, int], table_summary["skip_reasons"]), "empty_row")
@@ -407,6 +539,10 @@ def _normalize_table_block(
 
         context = _merge_context_hints(cast(dict[str, object], sheet_meta.get("context") or {}), section_context)
         entity_hint = table_hint or _infer_row_entity_hint(canonical_headers, row_map)
+<<<<<<< HEAD
+=======
+        _apply_positional_bench_fallbacks(row_map, row, entity_hint)
+>>>>>>> gitlab-backend/master
         structured, confidence, confidence_reason = _extract_structured_fields(row_map, entity_hint, display_lines, context=context)
         if not structured and entity_hint == "BENCH" and _looks_like_bench_role_only_row(display_lines):
             structured = {"role": display_lines[0].split(":", 1)[-1].strip()}
@@ -541,10 +677,23 @@ def _canonical_header(header: str) -> str | None:
     norm = re.sub(r"[^a-z0-9а-я]+", " ", (header or "").strip().lower()).strip()
     if not norm:
         return None
+<<<<<<< HEAD
     for canonical, aliases in _HEADER_ALIASES.items():
         if any(alias in norm for alias in aliases):
             return canonical
     return None
+=======
+    # Prefer the longest matching alias so "требования к кандидату" wins as
+    # requirements over a short "кандидат" name alias if both somehow hit.
+    best: tuple[int, str] | None = None
+    for canonical, aliases in _HEADER_ALIASES.items():
+        for alias in aliases:
+            if alias and alias in norm:
+                score = len(alias)
+                if best is None or score > best[0]:
+                    best = (score, canonical)
+    return best[1] if best else None
+>>>>>>> gitlab-backend/master
 
 
 def _infer_table_entity_hint(canonical_headers: list[str | None]) -> str | None:
@@ -586,6 +735,76 @@ def _infer_row_entity_hint(canonical_headers: list[str | None], row_map: dict[st
     return None
 
 
+<<<<<<< HEAD
+=======
+def _first_non_telegram_url(value: str) -> str:
+    for match in _URL_RE.finditer(value or ""):
+        url = match.group(0).strip()
+        if "t.me/" not in url.lower():
+            return url
+    return ""
+
+
+def _first_url(value: str) -> str:
+    match = _URL_RE.search(value or "")
+    return match.group(0).strip() if match else ""
+
+
+def _looks_like_rate_cell(value: str) -> bool:
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    compact = re.sub(r"\s+", "", raw)
+    if not re.fullmatch(r"\d{3,6}(?:[.,]00)?", compact):
+        return False
+    number = int(float(compact.replace(",", ".")))
+    return 500 <= number <= 100000
+
+
+_PERSON_NAME_CELL_RE = re.compile(
+    r"^[A-ZА-ЯЁ][a-zа-яё]+(?:\s+[A-ZА-ЯЁ](?:[a-zа-яё]+|\.)){1,2}$"
+)
+_BUCKET_NAME_CELLS = frozenset({"бенч", "наш бенч", "bench", "own bench", "own", "-", "—", ".", "/"})
+
+
+def _looks_like_person_name_cell(value: str) -> bool:
+    candidate = re.sub(r"\s+", " ", str(value or "").strip())
+    if not candidate or candidate.casefold() in _BUCKET_NAME_CELLS:
+        return False
+    if _looks_like_rate_cell(candidate) or _first_url(candidate):
+        return False
+    if _ROLEISH_RE.search(candidate):
+        return False
+    return bool(_PERSON_NAME_CELL_RE.fullmatch(candidate))
+
+
+def _apply_positional_bench_fallbacks(row_map: dict[str, str], row: list[str], entity_hint: str | None) -> None:
+    if entity_hint == "VACANCY":
+        return
+    cells = [str(cell or "").strip() for cell in row]
+    if not row_map.get("name"):
+        for index, cell in enumerate(cells):
+            if index == 0 and cell.casefold() in _BUCKET_NAME_CELLS:
+                continue
+            if _looks_like_person_name_cell(cell):
+                row_map["name"] = cell
+                break
+    if not row_map.get("resume_url") and len(cells) >= 2:
+        preferred_cells = [cells[-2], *cells]
+        for cell in preferred_cells:
+            url = _first_non_telegram_url(cell)
+            if url:
+                row_map["resume_url"] = url
+                row_map.setdefault("cv_url", url)
+                break
+    if not row_map.get("rate"):
+        for cell in reversed(cells):
+            if _looks_like_rate_cell(cell):
+                row_map["rate"] = cell
+                break
+
+
+>>>>>>> gitlab-backend/master
 def _extract_structured_fields(
     row_map: dict[str, str],
     entity_hint: str | None,
@@ -621,7 +840,11 @@ def _extract_structured_fields(
         "availability": availability,
         "rate_min": rate_min,
         "currency": currency,
+<<<<<<< HEAD
         "resume_url": row_map.get("resume_url"),
+=======
+        "resume_url": _first_url(row_map.get("resume_url") or "") or row_map.get("resume_url"),
+>>>>>>> gitlab-backend/master
         "english": english,
         "company": row_map.get("company"),
         "client": row_map.get("client"),
@@ -630,6 +853,10 @@ def _extract_structured_fields(
         "requirements_text": row_map.get("requirements"),
         "responsibilities_text": row_map.get("responsibilities"),
         "description": description,
+<<<<<<< HEAD
+=======
+        "talentix_labels": row_map.get("talentix_labels"),
+>>>>>>> gitlab-backend/master
     }
     if entity_hint == "VACANCY" and not out.get("role"):
         out["role"] = row_map.get("stack")
@@ -730,7 +957,11 @@ def _pick_role(row_map: dict[str, str]) -> str | None:
     direct = row_map.get("role")
     if direct:
         candidate = direct.strip()
+<<<<<<< HEAD
         if not _looks_like_service_metadata(candidate) and not _looks_like_stack_blob(candidate) and not _looks_like_urlish(candidate):
+=======
+        if not _looks_like_stack_blob(candidate) and not _looks_like_urlish(candidate):
+>>>>>>> gitlab-backend/master
             return candidate
     stack_like = (row_map.get("stack") or "").strip()
     if not stack_like:
@@ -745,11 +976,14 @@ def _pick_role(row_map: dict[str, str]) -> str | None:
     return None
 
 
+<<<<<<< HEAD
 def _looks_like_service_metadata(value: str) -> bool:
     normalized = str(value or "").strip().lower()
     return normalized.startswith(("external source kind:", "external source url:", "entity type hint:", "row:"))
 
 
+=======
+>>>>>>> gitlab-backend/master
 def _pick_stack(row_map: dict[str, str], *, role: str | None) -> list[str]:
     raw = (row_map.get("stack") or "").strip()
     if not raw:
@@ -782,6 +1016,7 @@ def _pick_grade(row_map: dict[str, str]) -> str | None:
             continue
         m = _GRADE_RE.search(value)
         if m:
+<<<<<<< HEAD
             raw = m.group(1).strip().lower()
             if raw == "middle+":
                 return "Middle+"
@@ -795,6 +1030,9 @@ def _pick_grade(row_map: dict[str, str]) -> str | None:
                 "staff": "Staff",
                 "principal": "Principal",
             }.get(raw, m.group(1))
+=======
+            return normalize_grade(m.group(1))
+>>>>>>> gitlab-backend/master
     return None
 
 
@@ -809,6 +1047,15 @@ def _pick_english(row_map: dict[str, str]) -> str | None:
 def _pick_rate(row_map: dict[str, str]) -> tuple[int | None, str | None]:
     value = (row_map.get("rate") or "").strip()
     if not value:
+<<<<<<< HEAD
+=======
+        value = " ".join(
+            str(item or "")
+            for key, item in row_map.items()
+            if key in {"description", "talentix_labels"} or re.search(r"(?i)(ставк|рейт|rate|salary|оплат|компенсац)", str(item or ""))
+        ).strip()
+    if not value:
+>>>>>>> gitlab-backend/master
         return None, None
     m = _RATE_RE.search(value.replace("\xa0", " "))
     if not m:

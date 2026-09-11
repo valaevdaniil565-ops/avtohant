@@ -13,6 +13,10 @@ from app.services.availability import resolve_specialist_is_available
 from app.use_cases import matching as matching_use_cases
 from app.use_cases.entities import _resolve_own_bench_url
 from app.use_cases.extraction import build_structured_specialist_item
+<<<<<<< HEAD
+=======
+from app.use_cases.imports import _specialist_source_meta_with_name
+>>>>>>> gitlab-backend/master
 
 
 _URL_RE = re.compile(r"https?://[^\s,;]+", re.IGNORECASE)
@@ -316,6 +320,17 @@ def _update_source_entity_id(engine, *, source_id: str, specialist_id: str) -> N
         )
 
 
+<<<<<<< HEAD
+=======
+def _update_source_meta(engine, *, source_id: str, source_meta: dict[str, Any]) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE sources SET source_meta = CAST(:source_meta AS jsonb) WHERE id = CAST(:source_id AS uuid)"),
+            {"source_meta": json.dumps(source_meta), "source_id": source_id},
+        )
+
+
+>>>>>>> gitlab-backend/master
 def _hide_orphan_specialists(engine) -> int:
     with engine.begin() as connection:
         result = connection.execute(
@@ -405,6 +420,10 @@ def run_backfill(*, apply_changes: bool, include_own_registry: bool, rebuild_mat
         "sources_rebuilt": 0,
         "sources_relinked": 0,
         "sources_skipped": 0,
+<<<<<<< HEAD
+=======
+        "names_recovered": 0,
+>>>>>>> gitlab-backend/master
         "orphan_specialists_hidden": 0,
         "matches_rebuilt": 0,
     }
@@ -432,6 +451,15 @@ def run_backfill(*, apply_changes: bool, include_own_registry: bool, rebuild_mat
         specialist_id = repo.upsert_specialist(item, raw_text, None, status)
         stats["sources_rebuilt"] += 1
 
+<<<<<<< HEAD
+=======
+        updated_source_meta = _specialist_source_meta_with_name(source_meta, item)
+        if updated_source_meta.get("source_person_name") != source_meta.get("source_person_name"):
+            stats["names_recovered"] += 1
+            if apply_changes:
+                _update_source_meta(engine, source_id=str(row["source_id"]), source_meta=updated_source_meta)
+
+>>>>>>> gitlab-backend/master
         old_specialist_id = str(row.get("old_specialist_id") or "").strip()
         if specialist_id != old_specialist_id:
             stats["sources_relinked"] += 1

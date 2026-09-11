@@ -5,9 +5,16 @@ import logging
 import os
 import re
 import sys
+<<<<<<< HEAD
 from dataclasses import asdict
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
+=======
+import time
+from dataclasses import asdict
+from typing import Any, Optional
+from urllib.parse import parse_qsl, parse_qs, urlencode, urlparse, urlunparse
+>>>>>>> gitlab-backend/master
 
 import requests
 
@@ -26,6 +33,17 @@ from .url_router import classify_url, is_host_allowed
 log = logging.getLogger("mcp_source_fetcher.server")
 _SESSION = requests.Session()
 _SESSION.trust_env = False
+<<<<<<< HEAD
+=======
+_SESSION.headers.update(
+    {
+        "User-Agent": "Mozilla/5.0 (compatible; MatcherSourceFetcher/1.0)",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+)
+_NO_CACHE_HEADERS = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
+>>>>>>> gitlab-backend/master
 
 
 class FetchError(Exception):
@@ -51,8 +69,37 @@ def _max_items() -> int:
     return int(os.getenv("SOURCE_FETCHER_MAX_ITEMS", "200"))
 
 
+<<<<<<< HEAD
 def _get_bytes(url: str) -> tuple[bytes, str]:
     resp = _SESSION.get(url, timeout=_timeout_s(), stream=True, allow_redirects=True)
+=======
+def _with_cache_buster(url: str) -> str:
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    query["_ts"] = str(int(time.time() * 1000))
+    return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+def _is_zip_bytes(data: bytes) -> bool:
+    return data.startswith(b"PK\x03\x04") or data.startswith(b"PK\x05\x06") or data.startswith(b"PK\x07\x08")
+
+
+def _looks_like_html(data: bytes) -> bool:
+    head = data.lstrip()[:96].lower()
+    return head.startswith(b"<!doctype html") or head.startswith(b"<html") or head.startswith(b"<head")
+
+
+def _get_bytes(url: str) -> tuple[bytes, str]:
+    resp = _SESSION.get(url, timeout=_timeout_s(), stream=True, allow_redirects=True, headers=_NO_CACHE_HEADERS)
+    if resp.status_code >= 400 and "/edit/d/" in url:
+        resp = _SESSION.get(
+            _yandex_editor_download_url(url),
+            timeout=_timeout_s(),
+            stream=True,
+            allow_redirects=True,
+            headers=_NO_CACHE_HEADERS,
+        )
+>>>>>>> gitlab-backend/master
     if resp.status_code in (401, 403):
         raise FetchError("Источник недоступен (403/401). Возможно, файл приватный.")
     if resp.status_code == 404:
@@ -125,6 +172,54 @@ def _yandex_public_download_url(url: str) -> str:
     return href
 
 
+<<<<<<< HEAD
+=======
+def _fetch_yandex_disk_bytes(url: str) -> tuple[bytes, str]:
+    errors: list[str] = []
+    if "/edit/d/" in url:
+        try:
+            data, ctype = _get_bytes(_yandex_editor_download_url(_with_cache_buster(url)))
+            if data and not _looks_like_html(data):
+                return data, ctype
+            errors.append("Yandex editor returned HTML instead of a spreadsheet")
+        except FetchError as exc:
+            errors.append(str(exc))
+    try:
+        data, ctype = _get_bytes(_with_cache_buster(_yandex_public_download_url(url)))
+        if data and not _looks_like_html(data):
+            return data, ctype
+        errors.append("Yandex public download returned HTML instead of a spreadsheet")
+    except FetchError as exc:
+        errors.append(str(exc))
+    raise FetchError("; ".join(errors) or "Yandex Disk download failed")
+
+
+def _yandex_editor_download_url(url: str) -> str:
+    resp = _SESSION.get(_with_cache_buster(url), timeout=_timeout_s(), headers=_NO_CACHE_HEADERS)
+    if resp.status_code >= 400:
+        raise FetchError(f"Yandex editor page HTTP {resp.status_code}")
+    match = re.search(
+        r'<script[^>]+id=["\']client-config["\'][^>]*>(.*?)</script>',
+        resp.text or "",
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        raise FetchError("Yandex editor config not found")
+    try:
+        config = json.loads(match.group(1))
+    except Exception as exc:
+        raise FetchError(f"Yandex editor config parse failed: {exc}") from exc
+    office_data = config.get("officeActionData") if isinstance(config, dict) else None
+    if not isinstance(office_data, dict):
+        raise FetchError("Yandex editor officeActionData not found")
+    resource_url = str(office_data.get("resource_url") or "").strip().rstrip("/")
+    access_token = str(office_data.get("access_token") or "").strip()
+    if not resource_url or not access_token:
+        raise FetchError("Yandex editor WOPI download data not found")
+    return f"{resource_url}/contents?access_token={access_token}"
+
+
+>>>>>>> gitlab-backend/master
 def fetch_url(url: str) -> SourceFetchResult:
     allowed = _allowed_domains()
     if not is_host_allowed(url, allowed):
@@ -172,7 +267,11 @@ def fetch_url(url: str) -> SourceFetchResult:
             return _normalize_direct(data, url, ctype, source_type=source_type)
 
         if source_type == "yandex_disk_public":
+<<<<<<< HEAD
             data, ctype = _get_bytes(_yandex_public_download_url(url))
+=======
+            data, ctype = _fetch_yandex_disk_bytes(url)
+>>>>>>> gitlab-backend/master
             return _normalize_direct(data, url, ctype, source_type=source_type)
 
         data, ctype = _get_bytes(url)
@@ -224,6 +323,19 @@ def _normalize_direct(data: bytes, source_url: str, content_type: str, *, source
             items = [NormalizedItem(text=txt, metadata={"source_url": source_url})]
         kind = "direct_html"
         import_summary = None
+<<<<<<< HEAD
+=======
+    elif _is_zip_bytes(data):
+        try:
+            items, import_summary = xlsx_bytes_to_items_with_summary(data, source_url, max_items=_max_items())
+            kind = "direct_xlsx"
+        except Exception:
+            txt = docx_bytes_to_text(data)
+            if txt:
+                items = [NormalizedItem(text=txt, metadata={"source_url": source_url})]
+            kind = "direct_docx"
+            import_summary = None
+>>>>>>> gitlab-backend/master
     else:
         # For unsupported binary content return an explicit error.
         return SourceFetchResult(

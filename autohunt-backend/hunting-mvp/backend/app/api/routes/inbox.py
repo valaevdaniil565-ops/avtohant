@@ -5,12 +5,19 @@ import re
 from fastapi import APIRouter
 from sqlalchemy import text
 
+<<<<<<< HEAD
+=======
+from app.services.text_safety import repair_mojibake_text
+>>>>>>> gitlab-backend/master
 from backend.app.db.session import get_engine
 
 router = APIRouter()
 
 _OCTAL_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
+<<<<<<< HEAD
 _MOJIBAKE_RE = re.compile(r"[ГђГ‘]|Р[А-яЁёA-Za-z]|С[А-яЁёA-Za-z]|Ð|Ñ|Ѓ|�")
+=======
+>>>>>>> gitlab-backend/master
 
 
 def _decode_escaped_preview(value: object) -> str:
@@ -32,6 +39,7 @@ def _decode_escaped_preview(value: object) -> str:
     return bytes(parts).decode("utf-8", "replace")
 
 
+<<<<<<< HEAD
 def _repair_text_value(value: object) -> str:
     text = str(value or "").strip()
     if not text:
@@ -55,6 +63,8 @@ def _repair_text_value(value: object) -> str:
     return max(candidates, key=_score)
 
 
+=======
+>>>>>>> gitlab-backend/master
 @router.get("")
 def list_inbox(limit: int = 100) -> dict[str, object]:
     engine = get_engine()
@@ -85,8 +95,14 @@ def list_inbox(limit: int = 100) -> dict[str, object]:
     for row in rows:
         item = dict(row)
         item["type"] = "Входящее"
+<<<<<<< HEAD
         item["source"] = _repair_text_value(item.get("source"))
         item["author"] = _repair_text_value(item.get("author"))
         item["preview"] = _repair_text_value(_decode_escaped_preview(item.get("preview")))
+=======
+        item["source"] = repair_mojibake_text(item.get("source"))
+        item["author"] = repair_mojibake_text(item.get("author"))
+        item["preview"] = repair_mojibake_text(_decode_escaped_preview(item.get("preview")))
+>>>>>>> gitlab-backend/master
         items.append(item)
     return {"items": items}

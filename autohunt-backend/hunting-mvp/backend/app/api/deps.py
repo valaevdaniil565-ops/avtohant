@@ -11,8 +11,17 @@ from backend.app.db.session import get_engine
 
 @lru_cache(maxsize=1)
 def get_repo() -> Repo:
+<<<<<<< HEAD
     settings = get_backend_settings()
     return Repo(settings.database_url)
+=======
+    # audit/PRIORITY.md, В1 -- this used to build its own Repo(settings.database_url),
+    # which makes a brand new Engine/connection pool (make_engine() inside Repo.__init__)
+    # separate from the shared one in backend/app/db/session.py -- up to 2x the pooled
+    # connections per process, and this pool was invisible to session.py's retry/dispose
+    # logic after a DB blip. Reuse the shared engine instead.
+    return Repo(get_engine())
+>>>>>>> gitlab-backend/master
 
 
 @lru_cache(maxsize=1)

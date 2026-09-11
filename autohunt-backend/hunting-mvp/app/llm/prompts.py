@@ -134,6 +134,10 @@ VACANCY_EXTRACTION_PROMPT_V2 = """Ты — экстрактор данных и�
 
 ============================================================
 СХЕМА ОБЪЕКТА ВАКАНСИИ (ВСЕ КЛЮЧИ ДОЛЖНЫ БЫТЬ)
+<<<<<<< HEAD
+=======
+ROLE SAFETY: role заполняй только если в тексте явно названа IT-роль. Не ставь в role никнеймы, контакты, знаки пунктуации, названия чатов/компаний или случайные слова; если роли нет, role=null.
+>>>>>>> gitlab-backend/master
 {
   "role": "string|null",
   "stack": ["string"],
@@ -156,6 +160,10 @@ VACANCY_EXTRACTION_PROMPT_V2 = """Ты — экстрактор данных и�
   "employment_type": "string|null",
 
   "start_date": "string|null",
+<<<<<<< HEAD
+=======
+  "deadline": "string|null",
+>>>>>>> gitlab-backend/master
   "duration_months": "integer|null",
 
   "responsibilities": ["string"],
@@ -178,8 +186,24 @@ VACANCY_EXTRACTION_PROMPT_V2 = """Ты — экстрактор данных и�
   “Удалённо/remote” → work_format="remote", location не заполняй этим словом.
 - currency НЕ ставь по умолчанию.
 - stack: только технологии/инструменты/платформы из текста. Не добавляй soft-skills/домены.
+<<<<<<< HEAD
 - grade нормализуй: Junior/Middle/Middle+/Senior/Lead/Architect/Staff/Principal/Head только если явно.
 - опыт и деньги вытаскивай только по явным числам.
+=======
+- grade нормализуй: Junior/Junior+/Middle-/Middle/Middle+/Senior-/Senior/Senior+/Lead только если явно.
+- role = должность из заголовка/первых строк («ищем X», «нужен X»), а НЕ компания/клиент и НЕ случайная технология из требований.
+  Если в первой строке есть "Запрос 270526 Архитектор/Senior ... Заказчик - X", role="Архитектор/Senior ...", company/client="X".
+  Стек и «будет плюсом Java» не меняют роль: Python-вакансия остаётся Python, даже если Java упомянут в тексте.
+- Не добавляй в role хвосты разделов: "Требования:", "Обязанности:", "Задачи:", "Условия:".
+- опыт и деньги вытаскивай только по явным числам.
+- rate_min/rate_max заполняй ТОЛЬКО если рядом есть ставка/рейт/зарплата/бюджет/оплата/руб/₽/usd/$/eur/€.
+- НЕ считай ставкой номера потребности, номера заявок, даты, годы, сроки, период проекта и длительность.
+- Если в тексте есть "Номер потребности: П2026-1094" без ставки/денег — rate_min=null, rate_max=null.
+- deadline: календарная дата закрытия/подачи в формате YYYY-MM-DD.
+  Ищи «дедлайн», «дедлайн до», «срок подачи», «прием заявок», «актуально до», deadline, until.
+  Понимай «05.09.2026», «05-09-2026», «2026-09-05», «5 сентября», «5 сентября 2026».
+  Если даты нет — deadline=null. Не подставляй дату публикации и не выдумывай +14 дней.
+>>>>>>> gitlab-backend/master
 
 is_closed=true если есть “стоп/закрыто/неактуально/closed/filled/архив” или ~~зачёркнуто~~ или [CLOSED].
 close_reason: "stop_word" или "strikethrough" если можно определить.
@@ -202,7 +226,11 @@ SPECIALIST_EXTRACTION_PROMPT_V2 = """Ты — экстрактор данных 
 
 КРИТИЧНО:
 - НЕ ПЕРЕВОДИ текст. role/stack/description оставляй как в источнике.
+<<<<<<< HEAD
 - grade (Junior/Middle/Middle+/Senior/Lead/Architect/Staff/Principal/Head) — это НЕ role.
+=======
+- grade (Junior/Junior+/Middle-/Middle/Middle+/Senior-/Senior/Senior+/Lead) — это НЕ role.
+>>>>>>> gitlab-backend/master
   Если видишь "Senior/Middle+/Junior/..." — это grade, а роль ищи отдельно.
 
 ФОРМАТ ВЫВОДА:
@@ -256,8 +284,15 @@ SPECIALIST_EXTRACTION_PROMPT_V2 = """Ты — экстрактор данных 
 name:
 - если в тексте есть явное имя/ФИО/инициалы специалиста, извлеки его в `name`
 - допустимы форматы вроде “Иван Иванов”, “Иван И.”, “Орхан С.”, “Михаил У.”
+<<<<<<< HEAD
 - если имени нет явно, ставь null
 - НИКОГДА не подставляй в `name` роль, grade, стек, название направления или слово “специалист/кандидат”
+=======
+- если есть «Имя:», «ФИО:», «Name:», «Column 1:» с человеком — ОБЯЗАТЕЛЬНО заполни name этим значением
+- если имени нет явно, ставь null
+- НИКОГДА не подставляй в `name` роль, grade, стек, название направления или слово “специалист/кандидат”
+- НИКОГДА не ставь прочерк «—» или "-" вместо значения, которое есть в карточке
+>>>>>>> gitlab-backend/master
 
 role:
 - роль = название позиции (“Ведущий разработчик 1С”, “DevOps Engineer”, “QA Auto”).
@@ -265,13 +300,27 @@ role:
 - если в первой строке только grade (например “Senior/Middle+”) — НЕ считать это role → role=null, grade заполнить.
 
 grade:
+<<<<<<< HEAD
+=======
+- если есть «Грейд:», «Уровень:», «Grade:», «Level:» — возьми значение оттуда
+>>>>>>> gitlab-backend/master
 - junior/jr/джун → "Junior"
 - middle/mid/мидл → "Middle"
 - middle+/мидл+ → "Middle+"
 - senior/sr/сеньор → "Senior"
 - lead/лид/тимлид → "Lead"
+<<<<<<< HEAD
 - architect/архитектор → "Architect"
 - иначе null
+=======
+- senior+/сеньор+ → "Senior+"
+- senior-/сеньор- → "Senior-"
+- иначе null. Не оставляй null, если грейд явно написан.
+
+rate_min/rate_max:
+- если есть «Ставка:», «Рейт:», «Rate:» с числом — заполни
+- не ставь null, когда в карточке есть ставка
+>>>>>>> gitlab-backend/master
 
 stack:
 - только технологии/инструменты, явно в тексте. Не добавляй soft-skills/домены/формат работы.
@@ -548,8 +597,13 @@ VACANCY_EXTRACTION_PROMPT = """Ты — экстрактор данных из I
    - middle+/мидл+ → "Middle+"
    - senior/sr/сеньор → "Senior"
    - lead/лид/тимлид → "Lead"
+<<<<<<< HEAD
    - architect/архитектор → "Architect"
    - staff/principal/head → "Staff"/"Principal"/"Head" (только если явно так написано)
+=======
+   - senior+/сеньор+ → "Senior+"
+   - senior-/сеньор- → "Senior-"
+>>>>>>> gitlab-backend/master
    - Если грейд не указан — null.
 
 4) experience_years_min/max:
@@ -729,8 +783,13 @@ SPECIALIST_EXTRACTION_PROMPT = """Ты — экстрактор данных о 
 - middle+/мидл+ → "Middle+"
 - senior/sr/сеньор → "Senior"
 - lead/лид/тимлид → "Lead"
+<<<<<<< HEAD
 - architect/архитектор → "Architect"
 - staff/principal/head → "Staff"/"Principal"/"Head" (только если явно)
+=======
+- senior+/сеньор+ → "Senior+"
+- senior-/сеньор- → "Senior-"
+>>>>>>> gitlab-backend/master
 Если грейд не указан — null.
 
 4) experience_years_min/max:
@@ -833,3 +892,12 @@ SPECIALIST_EXTRACTION_PROMPT = """Ты — экстрактор данных о 
 
 Верни ТОЛЬКО JSON.
 """
+<<<<<<< HEAD
+=======
+
+
+def with_strict_role_dictionary(prompt: str, entries: list | None = None) -> str:
+    from app.services.role_catalog import format_role_dictionary_for_prompt
+
+    return f"{prompt.rstrip()}\n\n{format_role_dictionary_for_prompt(entries)}"
+>>>>>>> gitlab-backend/master

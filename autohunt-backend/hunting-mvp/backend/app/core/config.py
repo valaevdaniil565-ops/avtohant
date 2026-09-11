@@ -19,6 +19,12 @@ class BackendSettings(BaseModel):
     jobs_enabled: bool = True
     jobs_poll_sec: float = 3.0
     scheduler_poll_sec: float = 30.0
+<<<<<<< HEAD
+=======
+    match_llm_provider: str = "ollama"
+    match_llm_model: str = ""
+    match_llm_local_url: str = ""
+>>>>>>> gitlab-backend/master
     legacy: LegacySettings
 
     @property
@@ -46,4 +52,10 @@ def get_backend_settings() -> BackendSettings:
         jobs_enabled=os.getenv("JOBS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
         jobs_poll_sec=float(os.getenv("JOB_WORKER_POLL_SEC", "3")),
         scheduler_poll_sec=float(os.getenv("JOB_SCHEDULER_POLL_SEC", "30")),
+<<<<<<< HEAD
+=======
+        match_llm_provider=os.getenv("MATCH_LLM_PROVIDER", "ollama").strip().lower() or "ollama",
+        match_llm_model=os.getenv("MATCH_LLM_MODEL", legacy.LLM_MODEL).strip() or legacy.LLM_MODEL,
+        match_llm_local_url=os.getenv("MATCH_LLM_LOCAL_URL", legacy.OLLAMA_HOST).strip() or legacy.OLLAMA_HOST,
+>>>>>>> gitlab-backend/master
     )

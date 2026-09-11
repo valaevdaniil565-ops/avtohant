@@ -65,7 +65,11 @@ def classify_url(url: str) -> str:
         return "google_doc"
     if host == "drive.google.com" and "/file/" in path:
         return "google_drive_file"
+<<<<<<< HEAD
     if host in {"disk.yandex.ru", "disk.360.yandex.ru", "yadi.sk", "disk.yandex.com"}:
+=======
+    if host in {"disk.yandex.ru", "disk.360.yandex.ru", "docs.360.yandex.ru", "yadi.sk", "disk.yandex.com"}:
+>>>>>>> gitlab-backend/master
         return "yandex_disk_public"
 
     for ext, name in [

@@ -1,0 +1,8 @@
+include:
+  - project: 'devops/auto-devops'
+    file: 'auto-devops-gitlab-ci.yml'
+
+development:
+  rules:
+    - when: never
+

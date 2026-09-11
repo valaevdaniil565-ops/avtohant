@@ -1,5 +1,6 @@
 import asyncio
 import os
+<<<<<<< HEAD
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -11,6 +12,18 @@ def ensure_session_dir(session_name: str) -> str:
     if p.parent and str(p.parent) not in {".", ""}:
         p.parent.mkdir(parents=True, exist_ok=True)
     return str(p)
+=======
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from dotenv import load_dotenv
+from telethon import TelegramClient
+
+from app.collectors.tg_collector.settings import resolve_telethon_session_stem
+>>>>>>> gitlab-backend/master
 
 
 async def main():
@@ -18,13 +31,26 @@ async def main():
 
     api_id = int(os.getenv("TG_API_ID", "0"))
     api_hash = os.getenv("TG_API_HASH", "").strip()
+<<<<<<< HEAD
     session_name = ensure_session_dir(
         os.getenv("TG_SESSION_NAME", "storage/sessions/collector").strip()
+=======
+    # Тот же resolver, что у коллектора: иначе TG_SESSION=/path/telethon.session
+    # превратится в /path/telethon.session.session, и коллектор не увидит вход.
+    session_name = resolve_telethon_session_stem(
+        (os.getenv("TG_SESSION_NAME") or os.getenv("TG_SESSION") or "storage/sessions/collector").strip(),
+        repo_root=PROJECT_ROOT,
+>>>>>>> gitlab-backend/master
     )
 
     if not api_id or not api_hash:
         raise SystemExit("TG_API_ID/TG_API_HASH не заданы в .env")
 
+<<<<<<< HEAD
+=======
+    print(f"Сессия будет сохранена в: {session_name}.session")
+
+>>>>>>> gitlab-backend/master
     client = TelegramClient(session_name, api_id, api_hash)  # логин лучше делать без прокси
     await client.connect()
 

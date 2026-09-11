@@ -2,6 +2,20 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+<<<<<<< HEAD
+=======
+CREATE TABLE IF NOT EXISTS specialty_catalog (
+  specialty_number INTEGER PRIMARY KEY,
+  role_dictionary_id VARCHAR(128) UNIQUE NOT NULL,
+  label VARCHAR(255) NOT NULL,
+  aliases JSONB NOT NULL DEFAULT '[]'::jsonb,
+  group_name VARCHAR(255),
+  default_rates JSONB NOT NULL DEFAULT '{}'::jsonb,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+>>>>>>> gitlab-backend/master
 -- =========================
 -- vacancies
 -- =========================
@@ -10,6 +24,10 @@ CREATE TABLE IF NOT EXISTS vacancies (
   synthetic_id VARCHAR(64) UNIQUE,
 
   role              VARCHAR(255) NOT NULL,
+<<<<<<< HEAD
+=======
+  specialty_number  INTEGER,
+>>>>>>> gitlab-backend/master
   stack             JSONB NOT NULL DEFAULT '[]'::jsonb,
   grade             VARCHAR(50),
   experience_years  INTEGER,
@@ -35,7 +53,13 @@ CREATE TABLE IF NOT EXISTS vacancies (
 
 CREATE INDEX IF NOT EXISTS idx_vacancies_status   ON vacancies(status);
 CREATE INDEX IF NOT EXISTS idx_vacancies_expires  ON vacancies(expires_at);
+<<<<<<< HEAD
 CREATE INDEX IF NOT EXISTS idx_vacancies_synth    ON vacancies(synthetic_id);
+=======
+CREATE INDEX IF NOT EXISTS idx_vacancies_pipeline_updated ON vacancies (pipeline_stage, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vacancies_synth    ON vacancies(synthetic_id);
+CREATE INDEX IF NOT EXISTS idx_vacancies_specialty_number ON vacancies(specialty_number);
+>>>>>>> gitlab-backend/master
 
 -- Векторный индекс (IVFFLAT): его имеет смысл создавать после наполнения и установки lists
 -- но для MVP можно создать сразу и позже пересоздать.
@@ -56,6 +80,10 @@ CREATE TABLE IF NOT EXISTS specialists (
   synthetic_id VARCHAR(64) UNIQUE,
 
   role              VARCHAR(255) NOT NULL,
+<<<<<<< HEAD
+=======
+  specialty_number  INTEGER,
+>>>>>>> gitlab-backend/master
   stack             JSONB NOT NULL DEFAULT '[]'::jsonb,
   grade             VARCHAR(50),
   experience_years  INTEGER,
@@ -78,8 +106,15 @@ CREATE TABLE IF NOT EXISTS specialists (
 );
 
 CREATE INDEX IF NOT EXISTS idx_specialists_status  ON specialists(status);
+<<<<<<< HEAD
 CREATE INDEX IF NOT EXISTS idx_specialists_expires ON specialists(expires_at);
 CREATE INDEX IF NOT EXISTS idx_specialists_synth   ON specialists(synthetic_id);
+=======
+CREATE INDEX IF NOT EXISTS idx_specialists_updated_at ON specialists(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_specialists_expires ON specialists(expires_at);
+CREATE INDEX IF NOT EXISTS idx_specialists_synth   ON specialists(synthetic_id);
+CREATE INDEX IF NOT EXISTS idx_specialists_specialty_number ON specialists(specialty_number);
+>>>>>>> gitlab-backend/master
 
 DO $$
 BEGIN
@@ -145,6 +180,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_message ON sources(channel_id, mes
 -- Для быстрых джойнов к сущности
 CREATE INDEX IF NOT EXISTS idx_sources_entity ON sources(entity_type, entity_id);
 
+<<<<<<< HEAD
+=======
+CREATE INDEX IF NOT EXISTS idx_sources_specialist_partner_company
+  ON sources(LOWER(BTRIM(COALESCE(
+    source_meta ->> 'partner_company',
+    source_meta ->> 'partner_name',
+    source_meta ->> 'partner',
+    source_meta ->> 'company_name',
+    source_meta ->> 'company',
+    ''
+  ))))
+  WHERE entity_type = 'specialist';
+
+>>>>>>> gitlab-backend/master
 -- =========================
 -- tg_archive_map
 -- =========================
@@ -262,6 +311,10 @@ CREATE TABLE IF NOT EXISTS own_specialists_registry (
 );
 
 CREATE INDEX IF NOT EXISTS idx_own_specialists_registry_source ON own_specialists_registry(source_url);
+<<<<<<< HEAD
+=======
+CREATE INDEX IF NOT EXISTS idx_own_specialists_registry_specialist_id ON own_specialists_registry(specialist_id);
+>>>>>>> gitlab-backend/master
 
 -- =========================
 -- jobs
@@ -289,3 +342,35 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_status_available ON jobs(status, available_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_kind_created ON jobs(kind, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_dedupe_key ON jobs(dedupe_key) WHERE dedupe_key IS NOT NULL;
+<<<<<<< HEAD
+=======
+
+-- auth
+CREATE TABLE IF NOT EXISTS app_users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  email VARCHAR(255) NOT NULL UNIQUE,
+  full_name VARCHAR(255) NOT NULL DEFAULT '',
+  role VARCHAR(32) NOT NULL DEFAULT 'user',
+  password_hash TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_login_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_app_users_email ON app_users(LOWER(email));
+UPDATE app_users
+SET role = 'user', updated_at = now()
+WHERE role IS NULL OR LOWER(role) IN ('', 'recruiter');
+
+CREATE TABLE IF NOT EXISTS app_sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_agent TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_app_sessions_user_id ON app_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_app_sessions_token_hash ON app_sessions(token_hash);
+>>>>>>> gitlab-backend/master

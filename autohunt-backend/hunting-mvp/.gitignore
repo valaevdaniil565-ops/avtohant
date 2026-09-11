@@ -130,6 +130,10 @@ celerybeat.pid
 # Environments
 .env
 .venv
+<<<<<<< HEAD
+=======
+.venv-test/
+>>>>>>> gitlab-backend/master
 env/
 venv/
 ENV/
@@ -178,4 +182,16 @@ cython_debug/
 #  exclude from AI features like autocomplete and code analysis. Recommended for sensitive data
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
+<<<<<<< HEAD
 .cursorindexingignore
+=======
+.cursorindexingignore
+
+# Резервные копии, которые пишут скрипты обслуживания базы: это выгрузка строк
+# из прода, а не код, и она нужна только на машине, откуда запускали скрипт.
+hidden_specialists_backup.csv
+role_backup_*.csv
+garbage_names_backup.csv
+hidden_specialists_backup.csv
+role_backup_*.csv
+>>>>>>> gitlab-backend/master

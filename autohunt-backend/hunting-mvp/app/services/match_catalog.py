@@ -138,6 +138,15 @@ RAW_MATCH_CATALOG = [
         "stack": "Jira / Confluence / Trello / Asana / MS Project / Notion / Slack / Miro / Figma / Power BI / Scrum / Kanban / Waterfall / Agile",
         "stack_aliases": "jira, confluence, trello, asana, ms project, msproject, notion, slack, miro, figma, power bi, powerbi, scrum, kanban, waterfall, agile",
     },
+<<<<<<< HEAD
+=======
+    {
+        "role": "AI Engineer",
+        "vacancy_aliases": "ai engineer, ai-инженер, ии-инженер, llm engineer, genai engineer, rag engineer, ml engineer, machine learning engineer, prompt engineer",
+        "stack": "Python / PyTorch / LLM / RAG / LangChain / Hugging Face / OpenAI / Vector DB / Agents",
+        "stack_aliases": "pytorch; tensorflow; langchain; llamaindex; huggingface, hugging face; openai; rag; llm; gpt; langgraph; chroma; faiss; pgvector; mcp; agents; prompt; vllm; transformers",
+    },
+>>>>>>> gitlab-backend/master
 ]
 
 
@@ -163,6 +172,28 @@ def _split_catalog_terms(value: str) -> list[str]:
     return terms
 
 
+<<<<<<< HEAD
+=======
+_WEAK_VACANCY_ALIAS_TERMS = {
+    "backend",
+    "backend developer",
+    "developer",
+    "engineer",
+    "frontend developer",
+    "frontend engineer",
+    "fullstack developer",
+    "full stack developer",
+    "js ts developer",
+    "mobile developer",
+    "qa automation engineer",
+    "test automation engineer",
+    "web frontend engineer",
+    "аналитик",
+    "разработчик",
+}
+
+
+>>>>>>> gitlab-backend/master
 @lru_cache(maxsize=1)
 def get_match_catalog() -> list[dict[str, Any]]:
     catalog: list[dict[str, Any]] = []
@@ -214,7 +245,13 @@ def detect_catalog_profiles(text: str) -> list[dict[str, Any]]:
 
         for term in profile["vacancy_aliases"]:
             if _contains_term(haystack, term):
+<<<<<<< HEAD
                 score += 7.0 if frequencies["role"].get(term, 1) == 1 else 2.0
+=======
+                if term in _WEAK_VACANCY_ALIAS_TERMS or frequencies["role"].get(term, 1) > 1:
+                    continue
+                score += 7.0
+>>>>>>> gitlab-backend/master
                 matched_terms.append(term)
 
         for term in profile["stack_terms"]:

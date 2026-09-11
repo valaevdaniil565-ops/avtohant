@@ -21,7 +21,15 @@ from app.llm.prompts import (
     CLASSIFICATION_SYSTEM_PROMPT,
     VACANCY_EXTRACTION_PROMPT,
     SPECIALIST_EXTRACTION_PROMPT,
+<<<<<<< HEAD
 )
+=======
+    with_strict_role_dictionary,
+)
+from app.services.app_settings import OWN_BENCH_DEFAULT_URL, OWN_BENCH_SOURCE_URL_KEY, get_effective_setting
+from app.services.role_catalog import apply_dictionary_role, load_role_dictionary
+from app.use_cases import matching as matching_use_cases
+>>>>>>> gitlab-backend/master
 
 log = logging.getLogger(__name__)
 
@@ -373,11 +381,20 @@ def on_message():
                     c.execute(text("UPDATE sources SET entity_type='other' WHERE id=:id"), {"id": src_id})
                 return ("Не смог определить тип. Пометил как OTHER.", None)
 
+<<<<<<< HEAD
             if kind == "VACANCY":
                 base_prompt = VACANCY_EXTRACTION_PROMPT
                 entity_type = "vacancy"
             else:
                 base_prompt = SPECIALIST_EXTRACTION_PROMPT
+=======
+            role_entries = load_role_dictionary(engine)
+            if kind == "VACANCY":
+                base_prompt = with_strict_role_dictionary(VACANCY_EXTRACTION_PROMPT, role_entries)
+                entity_type = "vacancy"
+            else:
+                base_prompt = with_strict_role_dictionary(SPECIALIST_EXTRACTION_PROMPT, role_entries)
+>>>>>>> gitlab-backend/master
                 entity_type = "specialist"
 
             strict_prompt = (
@@ -397,6 +414,18 @@ def on_message():
                 extracted2 = llm.generate(system="", prompt=strict_prompt, temperature=0.0, max_tokens=2500)
                 data = _extract_json_from_text(extracted2)
 
+<<<<<<< HEAD
+=======
+            applied_role = apply_dictionary_role(
+                role_entries,
+                role=(data or {}).get("role"),
+                description=text_in,
+                stack=(data or {}).get("stack") or [],
+            )
+            if isinstance(data, dict):
+                data["role"] = applied_role["role"]
+
+>>>>>>> gitlab-backend/master
             emb = llm.embed(text_in[:2000])
             emb_lit = _vec_literal(emb)
 
@@ -479,18 +508,33 @@ def on_message():
                 return (f"Загружен бенч в БД: {entity_id}", None)
 
             # vacancy -> match
+<<<<<<< HEAD
+=======
+            own_url = get_effective_setting(engine, OWN_BENCH_SOURCE_URL_KEY, "OWN_BENCH_SOURCE_URL", OWN_BENCH_DEFAULT_URL)
+            visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
+>>>>>>> gitlab-backend/master
             with engine.begin() as c:
                 rows = c.execute(
                     text(
                         f"""
                         SELECT id, role, location, (1 - (embedding <=> CAST(:emb AS vector))) AS sim
+<<<<<<< HEAD
                         FROM specialists
                         WHERE status='active' AND embedding IS NOT NULL
+=======
+                        FROM specialists s
+                        WHERE {visible_specialist_filter}
+                          AND embedding IS NOT NULL
+>>>>>>> gitlab-backend/master
                         ORDER BY embedding <=> CAST(:emb AS vector)
                         LIMIT {TOP_K}
                         """
                     ),
+<<<<<<< HEAD
                     {"emb": emb_lit},
+=======
+                    {"emb": emb_lit, "own_url": own_url},
+>>>>>>> gitlab-backend/master
                 ).fetchall()
 
             if not rows:

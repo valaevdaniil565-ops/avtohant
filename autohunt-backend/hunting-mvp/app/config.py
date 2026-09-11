@@ -31,6 +31,13 @@ def resolve_env_path() -> Path | None:
     if LOCAL_ENV_PATH.is_file():
         return LOCAL_ENV_PATH
 
+<<<<<<< HEAD
+=======
+    legacy_env_path = _resolve_existing_env_path(str(BASE_DIR / "autohunt-backend" / "hunting-mvp" / ".env"))
+    if legacy_env_path is not None:
+        return legacy_env_path
+
+>>>>>>> gitlab-backend/master
     if DEFAULT_SHARED_ENV_PATH.is_file():
         return DEFAULT_SHARED_ENV_PATH
 

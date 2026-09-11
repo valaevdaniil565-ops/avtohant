@@ -1,7 +1,11 @@
 # app/bots/manager_bot.py
 from __future__ import annotations
 
+<<<<<<< HEAD
 from datetime import datetime, time as dt_time, timedelta, timezone
+=======
+from datetime import datetime, timedelta, timezone
+>>>>>>> gitlab-backend/master
 import asyncio
 import contextlib
 import hashlib
@@ -38,6 +42,10 @@ from telegram.ext import (
 from app.pipeline import preprocess_for_llm, build_fallback_vacancy_item, build_fallback_specialist_item
 from app.db.exporter import export_xlsx_bytes
 from app.integrations.mcp_source_fetcher.client import MCPSourceFetcherClient
+<<<<<<< HEAD
+=======
+from app.services.grade_catalog import GRADE_LEVELS, normalize_grade_key
+>>>>>>> gitlab-backend/master
 from app.llm.pre_classifier import (
     decide_hybrid_classification,
     normalize_short_bench_line,
@@ -56,7 +64,13 @@ from app.integrations.mcp_source_fetcher.normalizers import (
 )
 from app.integrations.mcp_source_fetcher.schemas import NormalizedItem
 from app.services.availability import resolve_specialist_is_available
+<<<<<<< HEAD
 from app.services.app_settings import (
+=======
+from app.services.role_catalog import apply_dictionary_role, default_rate_for_role_mapping, ensure_specialty_catalog, load_role_dictionary
+from app.services.app_settings import (
+    OWN_BENCH_DEFAULT_URL,
+>>>>>>> gitlab-backend/master
     OWN_BENCH_SOURCE_URL_KEY,
     OWN_BENCH_SYNC_LAST_ERROR_KEY,
     OWN_BENCH_SYNC_LAST_STATS_KEY,
@@ -80,16 +94,28 @@ from app.services.own_specialists import (
     ensure_own_specialists_registry_table,
     sync_own_specialists_registry,
 )
+<<<<<<< HEAD
+=======
+from app.utils.telegram_proxy import get_telegram_proxy_url
+>>>>>>> gitlab-backend/master
 from app.use_cases import digest as digest_use_cases
 from app.use_cases import exporting as exporting_use_cases
 from app.use_cases import extraction as extraction_use_cases
 from app.use_cases import matching as matching_use_cases
 from app.use_cases import own_bench as own_bench_use_cases
 from app.use_cases import source_trace as source_trace_use_cases
+<<<<<<< HEAD
+=======
+from app.use_cases.imports import _specialist_source_meta_with_name
+>>>>>>> gitlab-backend/master
 from app.llm.prompts import (
     CLASSIFICATION_SYSTEM_PROMPT_V2,
     VACANCY_EXTRACTION_PROMPT_V2,
     SPECIALIST_EXTRACTION_PROMPT_V2,
+<<<<<<< HEAD
+=======
+    with_strict_role_dictionary,
+>>>>>>> gitlab-backend/master
 )
 from app.bots import views
 
@@ -125,7 +151,11 @@ OWN_SPECIALISTS_EMPTY_TEXT = (
     "Собственные подходящие специалисты на текущий момент отсутствуют. Ниже показаны внешние специалисты."
 )
 OWN_BENCH_SECTION_EMPTY_TEXT = "На нашем бенче нет подходящих специалистов."
+<<<<<<< HEAD
 OWN_BENCH_URL = "https://disk.360.yandex.ru/i/Az1YZ4V0D1jx2g"
+=======
+OWN_BENCH_URL = OWN_BENCH_DEFAULT_URL
+>>>>>>> gitlab-backend/master
 ARCHIVE_REFERENCE_ONLY_MARKER = "Режим: reference-only"
 
 _MATCH_PRIMARY_EXACT_ALIASES = {
@@ -294,6 +324,7 @@ _MATCH_SECONDARY_STOPWORDS = {
     "fulltime",
     "parttime",
 }
+<<<<<<< HEAD
 _GRADE_LEVELS = {
     "intern": 0,
     "junior": 1,
@@ -307,6 +338,9 @@ _GRADE_LEVELS = {
     "principal": 8,
     "head": 8,
 }
+=======
+_GRADE_LEVELS = GRADE_LEVELS
+>>>>>>> gitlab-backend/master
 _RUSSIA_LOCATION_TOKENS = {"рф", "россия", "russia"}
 _REMOTE_LOCATION_TOKENS = {"remote", "удаленка", "удаленно", "удалённо", "anywhere"}
 
@@ -951,6 +985,20 @@ def _vector_str(v: list[float]) -> str:
 def upsert_vacancy(engine, data: dict, original_text: str, embedding: Optional[list[float]], status: str) -> str:
     stack = _sanitize_stack_values(data.get("stack")) or _sanitize_stack_values(data.get("role"))
     role = _coerce_entity_role(data.get("role"), stack=stack, raw_unit_text=original_text, kind="VACANCY")
+<<<<<<< HEAD
+=======
+    role_mapping = apply_dictionary_role(
+        load_role_dictionary(engine),
+        role=role,
+        description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
+        stack=stack,
+    )
+    role = str(role_mapping["role"]).strip()
+    data = {**data, "role": role}
+    if not role_mapping.get("role_mapped"):
+        data["close_reason"] = data.get("close_reason") or "invalid_vacancy:role_not_in_dictionary"
+        status = "hidden"
+>>>>>>> gitlab-backend/master
     stack = stack or ([role] if role != "Unknown" else [])
     grade = _truncate_text(data.get("grade"), 50)
 
@@ -1027,7 +1075,29 @@ def upsert_specialist(
     stack = _sanitize_stack_values(data.get("stack")) or _sanitize_stack_values(data.get("role"))
     role = _coerce_entity_role(data.get("role"), stack=stack, raw_unit_text=original_text, kind="BENCH")
     stack = stack or ([role] if role != "Unknown" else [])
+<<<<<<< HEAD
     grade = _truncate_text(data.get("grade"), 50)
+=======
+    role_entries = load_role_dictionary(engine)
+    ensure_specialty_catalog(engine, role_entries)
+    role_mapping = apply_dictionary_role(
+        role_entries,
+        role=role,
+        description=" ".join(str(part or "") for part in [data.get("description"), original_text] if part),
+        stack=stack,
+    )
+    role = str(role_mapping["role"]).strip()
+    data = {**data, "role": role}
+    if not role_mapping.get("role_mapped"):
+        status = "hidden"
+    grade = _truncate_text(data.get("grade"), 50)
+    if not data.get("rate_min") and not data.get("rate_max"):
+        default_rate = default_rate_for_role_mapping(role_entries, role_mapping, grade)
+        if default_rate:
+            data["rate_max"] = default_rate
+    if role == "Unknown" or not grade or not (data.get("rate_min") or data.get("rate_max")):
+        status = "hidden"
+>>>>>>> gitlab-backend/master
 
     exp = data.get("experience_years_min")
     if data.get("experience_years_min") and data.get("experience_years_min") == data.get("experience_years_max"):
@@ -1045,12 +1115,20 @@ def upsert_specialist(
     q = text(
         """
         INSERT INTO specialists(
+<<<<<<< HEAD
           synthetic_id, role, stack, grade, experience_years,
+=======
+          synthetic_id, role, specialty_number, stack, grade, experience_years,
+>>>>>>> gitlab-backend/master
           rate_min, rate_max, currency, location,
           description, original_text, embedding, status, expires_at, hired_at, is_internal
         )
         VALUES (
+<<<<<<< HEAD
           :syn, :role, CAST(:stack AS jsonb), :grade, :exp,
+=======
+          :syn, :role, :specialty_number, CAST(:stack AS jsonb), :grade, :exp,
+>>>>>>> gitlab-backend/master
           :rmin, :rmax, :cur, :loc,
           :desc, :orig,
           CAST(:emb AS vector),
@@ -1061,6 +1139,10 @@ def upsert_specialist(
         )
         ON CONFLICT(synthetic_id) DO UPDATE SET
           updated_at=NOW(),
+<<<<<<< HEAD
+=======
+          specialty_number = COALESCE(EXCLUDED.specialty_number, specialists.specialty_number),
+>>>>>>> gitlab-backend/master
           is_internal = (specialists.is_internal OR EXCLUDED.is_internal)
         RETURNING id
         """
@@ -1072,6 +1154,10 @@ def upsert_specialist(
             {
                 "syn": syn,
                 "role": role,
+<<<<<<< HEAD
+=======
+                "specialty_number": role_mapping.get("specialty_number"),
+>>>>>>> gitlab-backend/master
                 "stack": json.dumps(stack),
                 "grade": grade,
                 "exp": exp,
@@ -1097,7 +1183,16 @@ def ensure_sources_extra_columns(engine) -> None:
         "ALTER TABLE sources ADD COLUMN IF NOT EXISTS external_url VARCHAR(1024)",
         "ALTER TABLE sources ADD COLUMN IF NOT EXISTS external_kind VARCHAR(64)",
         "ALTER TABLE sources ADD COLUMN IF NOT EXISTS external_locator VARCHAR(128)",
+<<<<<<< HEAD
         "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS is_internal BOOLEAN DEFAULT FALSE",
+=======
+        "ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS specialty_number INTEGER",
+        "ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS close_reason TEXT",
+        "ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ",
+        "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS is_internal BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS specialty_number INTEGER",
+        "ALTER TABLE specialists ADD COLUMN IF NOT EXISTS hired_at TIMESTAMPTZ",
+>>>>>>> gitlab-backend/master
         "ALTER TABLE channels ADD COLUMN IF NOT EXISTS source_kind VARCHAR(20) DEFAULT 'chat'",
     ]
     with engine.begin() as c:
@@ -1179,11 +1274,21 @@ def _merge_specialist_hits(*groups: list[dict]) -> list[dict]:
 
 def search_specialists(engine, query_emb: Optional[list[float]], query_text: str, k: int, *, own_bench_url: Optional[str] = None) -> list[dict]:
     own_url = (own_bench_url or "").strip()
+<<<<<<< HEAD
+=======
+    visible_specialist_filter = matching_use_cases._visible_specialist_filter_sql("s")
+    own_bench_condition = matching_use_cases._own_bench_specialist_condition_sql(include_own_url=True, specialist_alias="s")
+
+>>>>>>> gitlab-backend/master
     def _search_active_own_bench_specialists(limit: int) -> list[dict]:
         if not own_url:
             return []
         sql = text(
+<<<<<<< HEAD
             """
+=======
+            f"""
+>>>>>>> gitlab-backend/master
             SELECT
               s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.is_internal,
               0.0 AS sim,
@@ -1202,6 +1307,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
               ) AS source_display,
               TRUE AS is_own_bench_source
             FROM specialists s
+<<<<<<< HEAD
             WHERE s.status='active'
               AND (s.expires_at IS NULL OR s.expires_at > NOW())
               AND EXISTS(
@@ -1210,6 +1316,10 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
                   AND reg.is_active = TRUE
                   AND COALESCE(reg.source_url, '') = :own_url
               )
+=======
+            WHERE {visible_specialist_filter}
+              AND {own_bench_condition}
+>>>>>>> gitlab-backend/master
             ORDER BY s.updated_at DESC
             LIMIT :k
             """
@@ -1221,7 +1331,11 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
     if query_emb and len(query_emb) == VECTOR_DIM:
         qv = _vector_str(query_emb)
         sql = text(
+<<<<<<< HEAD
             """
+=======
+            f"""
+>>>>>>> gitlab-backend/master
             SELECT
               s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.is_internal,
               GREATEST(0.0, LEAST(1.0, 1 - (s.embedding <=> CAST(:q AS vector)))) AS sim,
@@ -1238,6 +1352,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
                 ORDER BY created_at DESC
                 LIMIT 1
               ) AS source_display,
+<<<<<<< HEAD
               CASE
                 WHEN :own_url = '' THEN FALSE
                 ELSE EXISTS(
@@ -1250,6 +1365,11 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
             FROM specialists s
             WHERE s.status='active'
               AND (s.expires_at IS NULL OR s.expires_at > NOW())
+=======
+              {own_bench_condition} AS is_own_bench_source
+            FROM specialists s
+            WHERE {visible_specialist_filter}
+>>>>>>> gitlab-backend/master
               AND s.embedding IS NOT NULL
             ORDER BY s.embedding <=> CAST(:q AS vector)
             LIMIT :k
@@ -1262,7 +1382,11 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
         return _merge_specialist_hits(vector_hits, own_hits)
 
     sql = text(
+<<<<<<< HEAD
         """
+=======
+        f"""
+>>>>>>> gitlab-backend/master
         SELECT
           s.id, s.role, s.stack, s.grade, s.rate_min, s.rate_max, s.currency, s.location, s.is_internal,
           0.0 AS sim,
@@ -1279,6 +1403,7 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
             ORDER BY created_at DESC
             LIMIT 1
           ) AS source_display,
+<<<<<<< HEAD
           CASE
             WHEN :own_url = '' THEN FALSE
             ELSE EXISTS(
@@ -1291,6 +1416,11 @@ def search_specialists(engine, query_emb: Optional[list[float]], query_text: str
         FROM specialists s
         WHERE s.status='active'
           AND (s.expires_at IS NULL OR s.expires_at > NOW())
+=======
+          {own_bench_condition} AS is_own_bench_source
+        FROM specialists s
+        WHERE {visible_specialist_filter}
+>>>>>>> gitlab-backend/master
           AND (
             LOWER(s.role) LIKE LOWER(:q)
             OR LOWER(COALESCE(s.description,'')) LIKE LOWER(:q)
@@ -1961,6 +2091,7 @@ def _stack_gate_passes(required_stack: Any, candidate_stack: Any) -> bool:
 
 
 def _normalize_grade(value: Any) -> Optional[str]:
+<<<<<<< HEAD
     candidate = str(value or "").strip().lower()
     if not candidate:
         return None
@@ -1987,6 +2118,9 @@ def _normalize_grade(value: Any) -> Optional[str]:
     if "intern" in candidate or "стаж" in candidate:
         return "intern"
     return None
+=======
+    return normalize_grade_key(value)
+>>>>>>> gitlab-backend/master
 
 
 def _grade_match_score(left_grade: Any, right_grade: Any) -> float:
@@ -2629,6 +2763,12 @@ async def process_message(
     top_k = context.application.bot_data["top_k"]
     manual_top_k = context.application.bot_data.get("manual_top_k", 100)
     partner_names: list[str] = context.application.bot_data.get("partner_company_names", [])
+<<<<<<< HEAD
+=======
+    role_entries = load_role_dictionary(engine)
+    vacancy_extraction_prompt = with_strict_role_dictionary(VACANCY_EXTRACTION_PROMPT_V2, role_entries)
+    specialist_extraction_prompt = with_strict_role_dictionary(SPECIALIST_EXTRACTION_PROMPT_V2, role_entries)
+>>>>>>> gitlab-backend/master
     msg = update.effective_message
     external_enabled = bool(context.application.bot_data.get("external_link_ingest_enabled"))
     source_fetcher: MCPSourceFetcherClient | None = context.application.bot_data.get("source_fetcher")
@@ -2837,18 +2977,31 @@ async def process_message(
 
         if mtype in ("VACANCY", "VACANCY_LIST"):
             if structured_fields and unit_entity_hint == "VACANCY":
+<<<<<<< HEAD
                 items = [_build_structured_vacancy_item(structured_fields, raw_unit_text)]
                 classifier_source = "structured_table"
             else:
                 raw = await ollama.chat(VACANCY_EXTRACTION_PROMPT_V2, clean_text, num_predict=1600)
+=======
+                items = [_build_structured_vacancy_item(structured_fields, raw_unit_text, role_entries=role_entries)]
+                classifier_source = "structured_table"
+            else:
+                raw = await ollama.chat(vacancy_extraction_prompt, clean_text, num_predict=1600)
+>>>>>>> gitlab-backend/master
                 data = safe_json_loads(raw)
                 items = (data or {}).get("items", [])
             if not items:
                 if local_forced == "VACANCY":
                     items = (
+<<<<<<< HEAD
                         [_build_structured_vacancy_item(structured_fields, raw_unit_text)]
                         if structured_fields
                         else [build_fallback_vacancy_item(pre)]
+=======
+                        [_build_structured_vacancy_item(structured_fields, raw_unit_text, role_entries=role_entries)]
+                        if structured_fields
+                        else [build_fallback_vacancy_item(pre, role_entries=role_entries)]
+>>>>>>> gitlab-backend/master
                     )
                 else:
                     await _reply(
@@ -2884,7 +3037,12 @@ async def process_message(
                         reply_markup=main_keyboard(),
                     )
 
+<<<<<<< HEAD
             for idx, v in enumerate(items, start=1):
+=======
+            for idx, raw_v in enumerate(items, start=1):
+                v = extraction_use_cases.normalize_vacancy_item(raw_v, raw_unit_text)
+>>>>>>> gitlab-backend/master
                 is_closed = bool(v.get("is_closed"))
                 status = "closed" if is_closed else "active"
                 search_text = build_search_text(v)
@@ -3024,18 +3182,31 @@ async def process_message(
 
         if mtype in ("BENCH", "BENCH_LIST"):
             if structured_fields and unit_entity_hint == "BENCH":
+<<<<<<< HEAD
                 items = [_build_structured_specialist_item(structured_fields, raw_unit_text)]
                 classifier_source = "structured_table"
             else:
                 raw = await ollama.chat(SPECIALIST_EXTRACTION_PROMPT_V2, clean_text, num_predict=1600)
+=======
+                items = [_build_structured_specialist_item(structured_fields, raw_unit_text, role_entries=role_entries)]
+                classifier_source = "structured_table"
+            else:
+                raw = await ollama.chat(specialist_extraction_prompt, clean_text, num_predict=1600)
+>>>>>>> gitlab-backend/master
                 data = safe_json_loads(raw)
                 items = (data or {}).get("items", [])
             if not items:
                 if local_forced == "BENCH":
                     items = (
+<<<<<<< HEAD
                         [_build_structured_specialist_item(structured_fields, raw_unit_text)]
                         if structured_fields
                         else [build_fallback_specialist_item(pre)]
+=======
+                        [_build_structured_specialist_item(structured_fields, raw_unit_text, role_entries=role_entries)]
+                        if structured_fields
+                        else [build_fallback_specialist_item(pre, role_entries=role_entries)]
+>>>>>>> gitlab-backend/master
                     )
                 else:
                     await _reply(
@@ -3079,6 +3250,7 @@ async def process_message(
                 q_emb = await ollama.embed(search_text)
 
                 specialist_id = upsert_specialist(engine, s, raw_unit_text, q_emb, status)
+<<<<<<< HEAD
                 insert_source(
                     engine,
                     "specialist",
@@ -3092,6 +3264,18 @@ async def process_message(
                     external_kind=unit.external_kind,
                     external_locator=unit.external_locator,
                     source_meta={
+=======
+                # The extractor (LLM or structured-table parser) already resolved a
+                # name for this card into s["name"], but the specialists table has
+                # no name column, so it only survived to build the chat reply and
+                # was dropped after that. _specialist_source_meta_with_name is the
+                # same helper the file/URL import path (app/use_cases/imports.py)
+                # already uses to persist it into source_meta -- reuse it here so
+                # the Telegram free-text path (the main ingestion path) stops
+                # losing the name too.
+                specialist_source_meta = _specialist_source_meta_with_name(
+                    {
+>>>>>>> gitlab-backend/master
                         **_build_source_meta(
                             base_meta=unit.source_meta,
                             manager_name=manager_name,
@@ -3106,6 +3290,24 @@ async def process_message(
                         "pre_classifier_confidence": pre_rule.confidence,
                         "normalized_text": normalized_unit_text[:2000],
                     },
+<<<<<<< HEAD
+=======
+                    s,
+                )
+                insert_source(
+                    engine,
+                    "specialist",
+                    specialist_id,
+                    update,
+                    source_url_for_entity,
+                    raw_unit_text,
+                    idx=(unit_idx * 1000 + idx),
+                    source_type=unit.source_type,
+                    external_url=unit.external_url,
+                    external_kind=unit.external_kind,
+                    external_locator=unit.external_locator,
+                    source_meta=specialist_source_meta,
+>>>>>>> gitlab-backend/master
                 )
                 saved_stats["specialist"] += 1
 
@@ -3671,6 +3873,7 @@ async def on_startup(app: Application) -> None:
         )
     else:
         log.info("Own specialists startup sync disabled by OWN_BENCH_AUTOSYNC_ENABLED.")
+<<<<<<< HEAD
     if app.job_queue is None:
         task = asyncio.create_task(_daily_digest_scheduler(app), name="daily_digest_builtin_scheduler")
         app.bot_data["daily_digest_task"] = task
@@ -3681,6 +3884,16 @@ async def on_startup(app: Application) -> None:
         time=dt_time(hour=16, minute=0, tzinfo=MSK),
         name="daily_digest_msk",
     )
+=======
+    # Daily digest scheduling used to be registered here too (either via
+    # app.job_queue.run_daily or the built-in _daily_digest_scheduler fallback),
+    # racing against the job-queue-driven digest in app/use_cases/jobs.py. That
+    # second scheduler always delivered to Telegram, bypassing
+    # DIGEST_DELIVERY_ENABLED entirely -- the job-queue path is the only one that
+    # checks it. Removed so there's a single source of truth for the digest
+    # schedule (audit/PRIORITY.md, К4). send_daily_digest/_daily_digest_scheduler
+    # are left in place (still covered by tests) but nothing calls them anymore.
+>>>>>>> gitlab-backend/master
 
 
 async def on_shutdown(app: Application) -> None:
@@ -3787,7 +4000,11 @@ def build_app() -> Application:
         notify_trigger_chat_ids = {notify_trigger_chat_id}
     digest_chat_ids = parse_ids(os.getenv("DIGEST_CHAT_IDS", "")) or set(allowed_ids)
 
+<<<<<<< HEAD
     app = (
+=======
+    builder = (
+>>>>>>> gitlab-backend/master
         ApplicationBuilder()
         .token(token)
         .connect_timeout(30)
@@ -3796,8 +4013,18 @@ def build_app() -> Application:
         .pool_timeout(30)
         .post_init(on_startup)
         .post_shutdown(on_shutdown)
+<<<<<<< HEAD
         .build()
     )
+=======
+    )
+    telegram_proxy_url = get_telegram_proxy_url()
+    if telegram_proxy_url:
+        builder = builder.proxy(telegram_proxy_url).get_updates_proxy(telegram_proxy_url)
+        log.info("Telegram Bot API proxy is enabled for manager bot.")
+
+    app = builder.build()
+>>>>>>> gitlab-backend/master
     app.bot_data["allowed_ids"] = allowed_ids
     app.bot_data["engine"] = engine
     app.bot_data["ollama"] = oll
